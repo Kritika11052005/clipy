@@ -197,6 +197,34 @@ describe("openai-compatible", () => {
     expect([...stages]).toEqual(["extract", "transcribe"]);
   });
 
+  it.each([
+    ["gpt-transcribe", undefined],
+    ["openai/gpt-transcribe", "en"],
+  ])("transcribes with %s and language hint %s", async (model, language) => {
+    server = await fakeServer(async (req, res) => {
+      const form = await formData(req);
+      const languages = form.getAll("languages[]");
+      if (
+        form.get("response_format") !== "json" ||
+        form.has("timestamp_granularities[]") ||
+        form.has("language") ||
+        languages.length !== (language ? 1 : 0) ||
+        (language && languages[0] !== language)
+      ) {
+        return json(res, { error: { message: "unsupported transcription fields" } }, 400);
+      }
+      json(res, { text: " hello there ", languages: language ? [{ code: language }] : [] });
+    });
+    const input = await audioInput(3, [
+      { startSec: 0, endSec: 0.8 },
+      { startSec: 2.5, endSec: 3 },
+    ]);
+    const result = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model, language });
+    expect(result.segments).toEqual([{ startMs: 800, endMs: 2500, text: "hello there" }]);
+    expect(result.language).toBe(language);
+    expect(result.gaps).toEqual([]);
+  });
+
   describe("GPT-4o transcribe models (json only, no timestamps)", () => {
     it.each([
       ["gpt-4o-transcribe", true],
