@@ -569,6 +569,12 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       renameSync(outPath, moved);
       segments[0].path = moved;
     }
+    // Measure the real video length now, so resume() can count it against maxSeconds.
+    const last = segments[segments.length - 1];
+    if (last) {
+      const info = await probe(last.path, realRunner, env);
+      if (info?.durationMs != null) last.videoMs = info.durationMs;
+    }
     paused = true;
   };
 
@@ -576,7 +582,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     if (!paused) return;
     let maxSeconds = options.maxSeconds;
     if (maxSeconds !== undefined) {
-      const recordedSec = segments.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0) / 1000;
+      const recordedSec = segments.reduce((n, s) => n + Math.max(0, s.videoMs ?? s.endedAt - s.startedAt), 0) / 1000;
       maxSeconds = Math.max(0.1, maxSeconds - recordedSec);
     }
     const path = join(segmentDir(), `seg-${segments.length}.mp4`);
