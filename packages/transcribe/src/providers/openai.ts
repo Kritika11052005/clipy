@@ -14,15 +14,16 @@ import { joinUrl, ProviderError, requestJson } from "./http.js";
 import { languageCode, maxSecForBytes, runInPieces, wholePieceSegment, type AudioInput, type EngineOutput } from "./common.js";
 
 /**
- * OpenAI's text-only transcription models, including dated snapshots and
- * the GPT-4o diarize variant, also behind a `vendor/` prefix.
+ * OpenAI's text-only transcription models. GPT-4o variants can also have a
+ * dated snapshot suffix or a `vendor/` prefix.
  */
 export function isTextOnlyModel(model: string): boolean {
   return isGptTranscribeModel(model) || /(?:^|\/)gpt-4o(?:-mini)?-transcribe(?:-|$)/i.test(model.trim());
 }
 
 function isGptTranscribeModel(model: string): boolean {
-  return /(?:^|\/)gpt-transcribe(?:-|$)/i.test(model.trim());
+  // A custom model ID or a gateway alias can have its own request contract.
+  return model.trim() === "gpt-transcribe";
 }
 
 /** OpenAI rejects uploads over 25 MB; stay under it with room for the form. */

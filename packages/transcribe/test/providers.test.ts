@@ -57,7 +57,12 @@ async function expectMultipart(req: Recorded, fields: Record<string, string | Fi
 }
 
 describe("openai-compatible", () => {
-  it.each([undefined, "en"])("posts verbose_json with segment timestamps (language %s) and maps seconds to ms", async (language) => {
+  it.each([
+    ["whisper-1", undefined],
+    ["whisper-1", "en"],
+    ["local/gpt-transcribe-whisper", "en"],
+    ["openai/gpt-transcribe", "en"],
+  ])("posts verbose_json with segment timestamps for %s (language %s) and maps seconds to ms", async (model, language) => {
     server = await fakeServer(async (req, res) => {
       json(res, {
         text: "hello world. second",
@@ -69,13 +74,13 @@ describe("openai-compatible", () => {
       });
     });
     const input = await audioInput(3);
-    const r = await transcribeOpenAICompatible(input, { baseUrl: `${server.url}/v1/`, apiKey: KEY, model: "whisper-1", language });
+    const r = await transcribeOpenAICompatible(input, { baseUrl: `${server.url}/v1/`, apiKey: KEY, model, language });
     expect(r.segments).toEqual([
       { startMs: 500, endMs: 1250, text: "hello world." },
       { startMs: 1500, endMs: 2000, text: "second" },
     ]);
     expect(r.language).toBe(language ?? "en");
-    expect(r.engine).toBe("openai-compatible:whisper-1");
+    expect(r.engine).toBe(`openai-compatible:${model}`);
     expect(input.progress.at(-1)).toBe(1);
 
     const [req] = server.requests;
@@ -83,7 +88,7 @@ describe("openai-compatible", () => {
     expect(req.url).toBe("/v1/audio/transcriptions");
     expect(req.headers.authorization).toBe(`Bearer ${KEY}`);
     await expectMultipart(req, {
-      file: wavFile(input.wavPath), model: "whisper-1", response_format: "verbose_json",
+      file: wavFile(input.wavPath), model, response_format: "verbose_json",
       "timestamp_granularities[]": "segment", ...(language ? { language } : {}),
     });
   });
@@ -197,10 +202,7 @@ describe("openai-compatible", () => {
     expect([...stages]).toEqual(["extract", "transcribe"]);
   });
 
-  it.each([
-    ["gpt-transcribe", undefined],
-    ["openai/gpt-transcribe", "en"],
-  ])("transcribes with %s and language hint %s", async (model, language) => {
+  it.each([undefined, "en"])("transcribes with gpt-transcribe and language hint %s", async (language) => {
     server = await fakeServer(async (req, res) => {
       const form = await formData(req);
       const languages = form.getAll("languages[]");
@@ -219,7 +221,7 @@ describe("openai-compatible", () => {
       { startSec: 0, endSec: 0.8 },
       { startSec: 2.5, endSec: 3 },
     ]);
-    const result = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model, language });
+    const result = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "gpt-transcribe", language });
     expect(result.segments).toEqual([{ startMs: 800, endMs: 2500, text: "hello there" }]);
     expect(result.language).toBe(language);
     expect(result.gaps).toEqual([]);
