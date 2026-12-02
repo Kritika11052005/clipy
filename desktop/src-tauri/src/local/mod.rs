@@ -2925,6 +2925,34 @@ fn open_recording_directory(dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// The transcription model is chosen by this language (English-only or
+    /// All languages), so it must be the language Windows is shown in, not
+    /// the regional format, which only sets how dates and numbers look: an
+    /// English speaker in Germany keeps German formats (`de-DE`). CI runs
+    /// the Windows tests with exactly that setup.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn system_language_follows_the_display_language_not_the_regional_format() {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-UICulture).Name"])
+            .output()
+            .expect("Windows PowerShell runs");
+        let display = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        assert!(!display.is_empty(), "PowerShell gave no display language");
+        let language = system_language().expect("Windows gives a language");
+        let primary = |tag: &str| {
+            tag.split(['-', '_'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        assert_eq!(
+            primary(&language),
+            primary(&display),
+            "system_language() is {language}, but Windows is displayed in {display}"
+        );
+    }
+
     #[test]
     fn meeting_notes_are_linked_from_the_arec_once() {
         let doc = "## Metadata\n\n- Full transcript: [transcript.json](transcript.json)\n- Recording metadata: [metadata.json](metadata.json)\n";
