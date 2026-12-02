@@ -1440,10 +1440,60 @@ pub(crate) fn system_language() -> Option<String> {
         .filter(|language| !language.is_empty())
 }
 
-/// The user's locale (`en-US`), or `None` when it cannot be read. Settings →
-/// Transcription recommends a model by it on Windows.
+/// The language Windows is displayed in (`en-US`), or `None` when it cannot
+/// be read. Settings → Transcription recommends a model by it, and a fresh
+/// Clipy Local install picks its model by it, so it is the display language,
+/// not the regional format, which only sets how dates and numbers look (an
+/// English speaker in Germany keeps `de-DE` there). The regional format is
+/// the fallback when Windows lists no display language.
 #[cfg(target_os = "windows")]
 pub(crate) fn system_language() -> Option<String> {
+    display_language().or_else(regional_format)
+}
+
+/// The first of the user's display languages (`GetUserPreferredUILanguages`).
+#[cfg(target_os = "windows")]
+fn display_language() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Globalization::GetUserPreferredUILanguages;
+    // Names (`en-US`) rather than LANGIDs.
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks only for the size, in UTF-16 units. A failed
+    // call leaves `len` at zero.
+    let _ = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, PWSTR::null(), &mut len)
+    };
+    if len == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; usize::try_from(len).ok()?];
+    // SAFETY: the buffer holds `len` units, the size the first call reported.
+    // A failed call leaves it zeroed, which reads as no language.
+    let _ = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    first_language(&buffer)
+}
+
+/// The first name in a `GetUserPreferredUILanguages` buffer: names one after
+/// another, each ending in NUL, the list ending in an empty one.
+#[cfg(any(target_os = "windows", test))]
+fn first_language(buffer: &[u16]) -> Option<String> {
+    let first = buffer.split(|&unit| unit == 0).next()?;
+    let language = String::from_utf16(first).ok()?;
+    (!language.is_empty()).then_some(language)
+}
+
+/// The user's regional format (`de-DE`): dates, numbers and currency.
+#[cfg(target_os = "windows")]
+fn regional_format() -> Option<String> {
     use windows::Win32::Globalization::GetUserDefaultLocaleName;
     // LOCALE_NAME_MAX_LENGTH is 85, terminator included.
     let mut buffer = [0u16; 85];
@@ -2951,6 +3001,25 @@ mod tests {
             primary(&display),
             "system_language() is {language}, but Windows is displayed in {display}"
         );
+    }
+
+    #[test]
+    fn the_first_display_language_is_read_from_the_windows_list() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            first_language(&units("en-US\0de-DE\0\0")).as_deref(),
+            Some("en-US")
+        );
+        assert_eq!(
+            first_language(&units("hi-IN\0\0")).as_deref(),
+            Some("hi-IN")
+        );
+        assert_eq!(first_language(&units("fr-FR")).as_deref(), Some("fr-FR"));
+        // No display language: the caller falls back to the regional format.
+        assert_eq!(first_language(&units("\0\0")), None);
+        assert_eq!(first_language(&[]), None);
+        // A lone surrogate is not a language name.
+        assert_eq!(first_language(&[0xD800, 0]), None);
     }
 
     #[test]
