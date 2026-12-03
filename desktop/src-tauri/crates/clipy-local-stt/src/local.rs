@@ -750,9 +750,17 @@ mod tests {
         let first = key(&["Clipy"]);
         run(&first);
         run(&first);
-        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second call reuses the loaded decoder");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "the second call reuses the loaded decoder"
+        );
         run(&key(&["Clipy", "Parakeet"]));
-        assert_eq!(builds.load(Ordering::SeqCst), 2, "new dictionary words load a new decoder");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "new dictionary words load a new decoder"
+        );
     }
 
     fn boundary_transcript(left_save: f64, right_save: f64) -> Transcript {
