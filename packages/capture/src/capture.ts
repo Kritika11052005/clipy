@@ -622,7 +622,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       }
       if ((statOrNull(outPath)?.size ?? 0) === 0) throw noVideo();
 
-      const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0);
+      const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.videoMs ?? s.endedAt - s.startedAt), 0);
       // Only the segment that was recording at stop() can have ended early or
       // crashed; a segment ended by pause() stopped on purpose.
       const recording = wasRecording ? segments[segments.length - 1] : undefined;
