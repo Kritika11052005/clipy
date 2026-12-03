@@ -6,7 +6,7 @@
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::http::{client, request_json};
+use super::http::{client, request_json_retrying};
 use super::{engine_name, run_in_pieces, AudioInput, PieceOutput};
 use crate::chunking::RelativeSegment;
 use crate::error::{ProviderError, Result};
@@ -42,6 +42,19 @@ fn response_schema() -> Value {
     })
 }
 
+/// One part of a clock string: unsigned decimal digits with an optional
+/// fraction ("5", "05", "2.5", "2.", ".5"). `f64::from_str` alone would also
+/// take "-30" (so "1:-30" read as 1*60 - 30 = 30 s), "+5", "1e2", "inf" and
+/// "NaN". Same rule as the TypeScript package.
+fn clock_part(p: &str) -> Option<f64> {
+    let (int, frac) = p.split_once('.').unwrap_or((p, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if int.len() + frac.len() == 0 || !digits(int) || !digits(frac) {
+        return None;
+    }
+    p.parse().ok()
+}
+
 /// Seconds as a number, or "SS", "MM:SS", "HH:MM:SS(.ms)" strings the model sometimes writes.
 fn seconds(v: &Value) -> Option<f64> {
     let n = match v {
@@ -55,8 +68,7 @@ fn seconds(v: &Value) -> Option<f64> {
             }
             let mut acc = 0.0;
             for p in parts {
-                let x: f64 = p.trim().parse().ok()?;
-                acc = acc * 60.0 + x;
+                acc = acc * 60.0 + clock_part(p.trim())?;
             }
             acc
         }
@@ -85,10 +97,21 @@ pub(crate) fn parse_transcript(v: &Value) -> Option<(Option<String>, Vec<Relativ
 
 /// Pull the JSON object out of a reply, tolerating a ```json fence.
 fn parse_reply(text: &str) -> Option<Value> {
+    // Plain JSON, which responseMimeType asks for, is read as it is: a ``` in
+    // one of its strings (a spoken "three backticks") is text, not a fence.
+    // stripCodeFence in packages/moments follows the same rule.
+    let trimmed = text.trim();
+    if trimmed.starts_with(['{', '[']) {
+        return serde_json::from_str(trimmed).ok();
+    }
     let body = match text.find("```") {
         Some(open) => {
             let after = &text[open + 3..];
-            let after = after.strip_prefix("json").unwrap_or(after);
+            // The tag in any case, as the TS port reads it (```JSON).
+            let after = match after.get(..4) {
+                Some(tag) if tag.eq_ignore_ascii_case("json") => &after[4..],
+                _ => after,
+            };
             match after.find("```") {
                 Some(close) => &after[..close],
                 None => text,
@@ -114,7 +137,7 @@ pub(crate) fn transcribe(
     // Inline requests are capped at 20 MB; 5 minutes of WAV is about 13 MB once base64 encoded.
     let (max_sec, target_sec) = limits.unwrap_or((300.0, 240.0));
     let http = client()?;
-    let (segments, language) = run_in_pieces(input, target_sec, max_sec, |wav, dur_sec| {
+    let (segments, language, gaps) = run_in_pieces(input, target_sec, max_sec, |wav, dur_sec| {
         let body = json!({
             "contents": [{
                 "role": "user",
@@ -125,12 +148,14 @@ pub(crate) fn transcribe(
             }],
             "generationConfig": { "temperature": 0, "responseMimeType": "application/json", "responseSchema": response_schema() }
         });
-        let req = http
-            .post(&url)
-            .header("x-goog-api-key", api_key)
-            .header("Content-Type", "application/json")
-            .body(body.to_string());
-        let raw = request_json(PROVIDER, req, input.cancel)?;
+        let body = body.to_string();
+        let raw = request_json_retrying(PROVIDER, input.cancel, || {
+            Ok(http
+                .post(&url)
+                .header("x-goog-api-key", api_key)
+                .header("Content-Type", "application/json")
+                .body(body.clone()))
+        })?;
         let text: String = raw
             .pointer("/candidates/0/content/parts")
             .and_then(Value::as_array)
@@ -171,13 +196,19 @@ pub(crate) fn transcribe(
                 }
             })
             .collect();
-        Ok(PieceOutput { segments, language })
+        // Gemini is asked for an ISO 639-1 code but is a general model, not a
+        // speech recognizer, and sometimes answers with a name instead;
+        // normalize it the same way every other provider's value is.
+        Ok(PieceOutput {
+            segments,
+            language: super::language::language_code(language.as_deref()),
+        })
     })?;
     Ok(Transcript {
         segments,
         engine: engine_name(PROVIDER, Some(model)),
         language,
-        gaps: Vec::new(),
+        gaps,
     })
 }
 
@@ -197,6 +228,20 @@ mod tests {
     }
 
     #[test]
+    fn seconds_take_only_plain_decimal_parts() {
+        assert_eq!(seconds(&json!("1: 05")), Some(65.0));
+        assert_eq!(seconds(&json!("2.")), Some(2.0));
+        assert_eq!(seconds(&json!(".5")), Some(0.5));
+        // A signed part used to be added in: "1:-30" read as 30 s, "-0:05" as 5 s.
+        for s in ["1:-30", "-0:05", "1:00:-1", "+5", "1:+05", "-5"] {
+            assert_eq!(seconds(&json!(s)), None, "{s}");
+        }
+        for s in ["1e2", "inf", "NaN", "0x1E", ".", "1.2.3", "", "1:", ":30"] {
+            assert_eq!(seconds(&json!(s)), None, "{s}");
+        }
+    }
+
+    #[test]
     fn replies_with_fences_parse_and_bad_shapes_do_not() {
         let v = parse_reply(
             "```json\n{\"segments\": [{\"start\": 0, \"end\": \"0:02\", \"text\": \"hi\"}]}\n```",
@@ -208,5 +253,38 @@ mod tests {
         assert!(parse_transcript(&json!({"segments": [{"start": 0, "text": "x"}]})).is_none());
         assert!(parse_transcript(&json!({"language": 3, "segments": []})).is_none());
         assert!(parse_reply("not json").is_none());
+    }
+
+    fn first_text(reply: &str) -> Option<String> {
+        let (_, segs) = parse_transcript(&parse_reply(reply)?)?;
+        Some(segs.first()?.text.clone())
+    }
+
+    #[test]
+    fn backticks_inside_a_plain_json_answer_are_text_not_a_fence() {
+        // A screen recording of someone writing Markdown: Gemini writes the
+        // spoken "three backticks" as ``` in the transcript.
+        let said = "type ``` then the language, and close it with ``` again";
+        let reply =
+            json!({ "language": "en", "segments": [{ "start": 0, "end": 3, "text": said }] });
+        assert_eq!(first_text(&reply.to_string()).as_deref(), Some(said));
+        assert_eq!(first_text(&format!("\n  {reply}\n")).as_deref(), Some(said));
+    }
+
+    #[test]
+    fn a_fence_is_read_whatever_the_case_of_its_json_tag() {
+        let body = r#"{"segments": [{"start": 0, "end": 1, "text": "hi"}]}"#;
+        for fence in ["```json", "```JSON", "```Json", "```"] {
+            assert_eq!(
+                first_text(&format!("{fence}\n{body}\n```")).as_deref(),
+                Some("hi"),
+                "{fence}"
+            );
+        }
+        // Prose around a fence still works.
+        assert_eq!(
+            first_text(&format!("Here it is:\n```json\n{body}\n```\nDone.")).as_deref(),
+            Some("hi")
+        );
     }
 }

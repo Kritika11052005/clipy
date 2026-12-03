@@ -23,25 +23,38 @@ use crate::chunking::{
 use crate::engine::{PieceAnswer, Recognizer};
 use crate::error::{Result, SttError};
 use crate::models::{model_status, LocalModelId};
+use crate::whisper_engine::WhisperCpp;
 use crate::{CancelToken, Gap, Transcript};
 
 /// Whether this build carries the sherpa-onnx engine (the `local` feature).
 pub const LOCAL_ENGINE_AVAILABLE: bool = cfg!(feature = "local");
 
-/// Piece sizes per model. Parakeet aborts on input much past 3 minutes, so a
-/// piece is never longer than 180 s (about 130 s preferred, cut in a silence,
-/// with 2.5 s of overlap so a word at a seam is whole in one piece). Whisper
-/// reads at most 30 s, so pieces stay under 28 s with no overlap (it gives no
-/// word times to de-duplicate with).
+/// Whether this build carries whisper.cpp for `whisper-small` (the `whisper` feature).
+pub const WHISPER_ENGINE_AVAILABLE: bool = cfg!(feature = "whisper");
+
+/// Piece sizes per model. Parakeet 110M aborts on input much past 3 minutes,
+/// so a piece is never longer than 180 s (about 130 s preferred, cut in a
+/// silence, with 2.5 s of overlap so a word at a seam is whole in one piece).
+/// Parakeet 0.6B v2 silently drops words on long pieces (130 s pieces lost a
+/// quarter of a 5-minute reading on 2026-11-30, 20 to 60 s pieces lost
+/// nothing), so its pieces stay at 30 s or less, with the same overlap.
+/// Whisper reads at most 30 s, so pieces stay under 28 s with no overlap (it
+/// gives no word times to de-duplicate with).
 pub fn chunking_for(model: LocalModelId) -> ChunkPlanOptions {
     match model {
-        LocalModelId::EnglishFast => ChunkPlanOptions {
+        LocalModelId::ParakeetEn => ChunkPlanOptions {
+            target_sec: 25.0,
+            max_sec: 30.0,
+            overlap_sec: 2.5,
+            min_sec: 8.0,
+        },
+        LocalModelId::EnglishFast | LocalModelId::EnglishWords => ChunkPlanOptions {
             target_sec: 130.0,
             max_sec: 180.0,
             overlap_sec: 2.5,
             min_sec: 15.0,
         },
-        LocalModelId::Multilingual => ChunkPlanOptions {
+        LocalModelId::Multilingual | LocalModelId::WhisperSmall => ChunkPlanOptions {
             target_sec: 24.0,
             max_sec: 28.0,
             overlap_sec: 0.0,
@@ -67,6 +80,47 @@ pub fn transcribe_local(
     progress: &mut dyn FnMut(f64),
     cancel: &CancelToken,
 ) -> Result<Transcript> {
+    transcribe_local_with_words(pcm, model, model_dir, &[], progress, cancel)
+}
+
+/// [`transcribe_local`] with the user's dictionary words. A model that reads
+/// them ([`LocalModelId::takes_words`]) gets them: `english-words` as
+/// sherpa-onnx hotwords (every word the model's vocabulary can spell),
+/// `whisper-small` as its prompt only while its prompt flag is on. The others
+/// ignore them. The list never leaves the machine either way.
+pub fn transcribe_local_with_words(
+    pcm: &[f32],
+    model: LocalModelId,
+    model_dir: Option<&Path>,
+    words: &[String],
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<Transcript> {
+    // Held for the whole run, so the model cannot be removed from under the
+    // engine; taken before the status, so a removal under way finishes first.
+    let _reading = crate::models::ModelInUse::new(
+        &model_status(model, model_dir).dir,
+        crate::models::ModelUse::Read,
+    );
+    let (key, factory) = engine_for(model, model_dir, words)?;
+    cancel.check()?;
+    transcribe_pieces_with(pcm, model, factory, Some(&key), progress, cancel)
+}
+
+/// Starts loading `model` on a worker thread and keeps it warm, so a
+/// transcription that follows soon (a dictation still being spoken) skips
+/// the load. Returns at once; does nothing when the model is not installed.
+pub fn prewarm_local(model: LocalModelId, model_dir: Option<&Path>, words: &[String]) {
+    if let Ok((key, factory)) = engine_for(model, model_dir, words) {
+        warm::prewarm(key, factory);
+    }
+}
+
+fn engine_for(
+    model: LocalModelId,
+    model_dir: Option<&Path>,
+    words: &[String],
+) -> Result<(warm::Key, Factory)> {
     let status = model_status(model, model_dir);
     if !status.installed {
         let spec = model.spec();
@@ -76,26 +130,190 @@ pub fn transcribe_local(
             size_bytes: spec.size_bytes,
         });
     }
-    if !LOCAL_ENGINE_AVAILABLE {
-        return Err(SttError::Engine(
-            "This build of Clipy has no local speech engine.".into(),
-        ));
+    if !model.engine_available() {
+        return Err(SttError::Engine(match model {
+            LocalModelId::WhisperSmall => "This build of Clipy has no Whisper engine.".into(),
+            _ => "This build of Clipy has no local speech engine.".into(),
+        }));
     }
-    cancel.check()?;
-    let threads = thread::available_parallelism()
-        .map(|n| n.get() / 2)
-        .unwrap_or(1)
-        .clamp(1, 4) as i32;
+    let cores = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     let dir = status.dir.clone();
-    let factory: Factory = Arc::new(move || {
-        Recognizer::new(model, &dir, threads)
-            .map(|r| Box::new(RecognizerDecoder(r)) as Box<dyn Decoder>)
-    });
-    transcribe_pieces(pcm, model, factory, progress, cancel)
+    let words: Vec<String> = if model.takes_words() {
+        words.to_vec()
+    } else {
+        Vec::new()
+    };
+    let key = warm::Key {
+        model,
+        dir: dir.clone(),
+        words: words.clone(),
+    };
+    let factory: Factory = if model == LocalModelId::WhisperSmall {
+        // whisper.cpp is the heavier model and runs one piece at a time, so it
+        // gets most of the cores (all but a quarter, at most 8). On a Mac with
+        // Metal the GPU does most of the work and these threads mostly wait.
+        let threads = (cores - cores / 4).clamp(1, 8) as i32;
+        Arc::new(move || {
+            WhisperCpp::new(&dir, &words, threads)
+                .map(|w| Box::new(WhisperDecoder(w)) as Box<dyn Decoder>)
+        })
+    } else {
+        let threads = (cores / 2).clamp(1, 4) as i32;
+        Arc::new(move || {
+            Recognizer::new(model, &dir, threads, &words)
+                .map(|r| Box::new(RecognizerDecoder(r)) as Box<dyn Decoder>)
+        })
+    };
+    Ok((key, factory))
+}
+
+/// One loaded decoder kept between transcriptions. Building a recognizer
+/// loads the model into onnxruntime, 1.5 to 3 s on a laptop CPU, which was
+/// most of a short dictation's wait; decoding the words themselves takes a
+/// fraction of that. It is freed after `IDLE` unused.
+mod warm {
+    use super::{Factory, Worker};
+    use crate::models::LocalModelId;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard, Once};
+    use std::time::{Duration, Instant};
+
+    const IDLE: Duration = Duration::from_secs(180);
+    const SWEEP: Duration = Duration::from_secs(15);
+
+    /// What a decoder was built from; it is reused only for the same.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct Key {
+        pub model: LocalModelId,
+        pub dir: PathBuf,
+        pub words: Vec<String>,
+    }
+
+    struct Slot {
+        key: Key,
+        idle: Option<Worker>,
+        /// Transcriptions running with this key.
+        users: usize,
+        last_used: Instant,
+    }
+
+    static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
+
+    fn slot() -> MutexGuard<'static, Option<Slot>> {
+        SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn start_sweeper() {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("clipy-local-stt-warm".into())
+                .spawn(|| loop {
+                    std::thread::sleep(SWEEP);
+                    let mut slot = slot();
+                    if slot
+                        .as_ref()
+                        .is_some_and(|s| s.users == 0 && s.last_used.elapsed() >= IDLE)
+                    {
+                        *slot = None;
+                    }
+                });
+        });
+    }
+
+    pub(super) fn prewarm(key: Key, factory: Factory) {
+        let mut slot = slot();
+        match slot.as_mut() {
+            Some(s) if s.key == key => {
+                s.last_used = Instant::now();
+                if s.idle.is_none() && s.users == 0 {
+                    s.idle = Worker::spawn(factory).ok();
+                }
+            }
+            // Another model is in use right now: leave it be.
+            Some(s) if s.users > 0 => return,
+            _ => {
+                *slot = Some(Slot {
+                    key,
+                    idle: Worker::spawn(factory).ok(),
+                    users: 0,
+                    last_used: Instant::now(),
+                });
+            }
+        }
+        drop(slot);
+        start_sweeper();
+    }
+
+    /// One transcription's hold on the slot. It takes the warm decoder if
+    /// there is one, and gives back a healthy one when dropped.
+    pub(super) struct Lease {
+        key: Key,
+        pub(super) worker: Option<Worker>,
+    }
+
+    impl Lease {
+        pub(super) fn acquire(key: &Key) -> Lease {
+            let mut slot = slot();
+            let worker = match slot.as_mut() {
+                Some(s) if &s.key == key => {
+                    s.users += 1;
+                    s.last_used = Instant::now();
+                    s.idle.take()
+                }
+                Some(s) if s.users > 0 => None,
+                _ => {
+                    *slot = Some(Slot {
+                        key: key.clone(),
+                        idle: None,
+                        users: 1,
+                        last_used: Instant::now(),
+                    });
+                    None
+                }
+            };
+            Lease {
+                key: key.clone(),
+                worker,
+            }
+        }
+    }
+
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            let mut slot = slot();
+            let Some(s) = slot.as_mut().filter(|s| s.key == self.key) else {
+                return;
+            };
+            s.users = s.users.saturating_sub(1);
+            s.last_used = Instant::now();
+            if s.idle.is_none() {
+                s.idle = self.worker.take();
+            }
+            drop(slot);
+            start_sweeper();
+        }
+    }
 }
 
 pub(crate) trait Decoder {
     fn decode(&mut self, samples: &[f32]) -> std::result::Result<PieceAnswer, String>;
+    /// The worker's stop flag, set when the transcript is cancelled or
+    /// abandoned, so an engine that can stop mid-piece does.
+    fn set_stop(&mut self, _stop: Arc<AtomicBool>) {}
+}
+
+struct WhisperDecoder(WhisperCpp);
+
+impl Decoder for WhisperDecoder {
+    fn decode(&mut self, samples: &[f32]) -> std::result::Result<PieceAnswer, String> {
+        self.0.decode(samples)
+    }
+    fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.0.set_stop(stop);
+    }
 }
 
 struct RecognizerDecoder(Recognizer);
@@ -141,7 +359,10 @@ impl Worker {
             .spawn(move || {
                 let made = catch_unwind(AssertUnwindSafe(|| factory()));
                 let mut decoder = match made {
-                    Ok(Ok(d)) => d,
+                    Ok(Ok(mut d)) => {
+                        d.set_stop(stop_w.clone());
+                        d
+                    }
                     Ok(Err(e)) => {
                         let _ = msg_tx.send(Msg::Fatal(e));
                         return;
@@ -192,6 +413,7 @@ impl Drop for Worker {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn transcribe_pieces(
     pcm: &[f32],
     model: LocalModelId,
@@ -199,6 +421,19 @@ pub(crate) fn transcribe_pieces(
     progress: &mut dyn FnMut(f64),
     cancel: &CancelToken,
 ) -> Result<Transcript> {
+    transcribe_pieces_with(pcm, model, factory, None, progress, cancel)
+}
+
+/// `warm`: reuse the decoder kept for this key, and keep this one after.
+fn transcribe_pieces_with(
+    pcm: &[f32],
+    model: LocalModelId,
+    factory: Factory,
+    warm: Option<&warm::Key>,
+    progress: &mut dyn FnMut(f64),
+    cancel: &CancelToken,
+) -> Result<Transcript> {
+    let mut lease = warm.map(warm::Lease::acquire);
     let total = duration_sec(pcm);
     let silences = detect_silences(pcm, SILENCE_NOISE_DB, SILENCE_MIN_SEC);
     let plan = plan_chunks(&silences, total, &chunking_for(model));
@@ -218,7 +453,7 @@ pub(crate) fn transcribe_pieces(
 
     let mut answers: HashMap<usize, Option<PieceAnswer>> = HashMap::new();
     let mut queue: VecDeque<ChunkPlan> = with_speech.iter().copied().collect();
-    let mut worker: Option<Worker> = None;
+    let mut worker: Option<Worker> = lease.as_mut().and_then(|l| l.worker.take());
     let mut deaths_in_a_row = 0usize;
     let report = |answers: &HashMap<usize, Option<PieceAnswer>>, progress: &mut dyn FnMut(f64)| {
         progress((answers.len() + skipped) as f64 / plan.len().max(1) as f64);
@@ -291,7 +526,11 @@ pub(crate) fn transcribe_pieces(
             }
         }
     }
-    drop(worker);
+    match lease.as_mut() {
+        Some(lease) => lease.worker = worker.take(),
+        None => drop(worker),
+    }
+    drop(lease);
 
     // Token-level merge for models with token times (Parakeet), so a sentence
     // running across a cut is kept once; one segment per piece otherwise (Whisper).
@@ -315,7 +554,26 @@ pub(crate) fn transcribe_pieces(
         if let Some(l) = &a.lang {
             *langs.entry(l.clone()).or_default() += 1;
         }
-        if !a.tokens.is_empty() && a.timestamps.len() == a.tokens.len() {
+        if !a.segments.is_empty() {
+            // Engines with segment times (whisper.cpp): onto the timeline,
+            // kept only where the segment's centre is in this piece's core.
+            // Whisper pads a piece to 30 s and can report times past its
+            // end, so times are clamped to the audio the piece really had.
+            let piece_end = p.extract_start_sec + p.extract_dur_sec;
+            for s in &a.segments {
+                let start = (s.start + p.extract_start_sec).min(piece_end);
+                let end = (s.end.max(s.start) + p.extract_start_sec).min(piece_end);
+                let centre = (start + end) / 2.0;
+                if centre < p.keep_start_sec || centre >= p.keep_end_sec {
+                    continue;
+                }
+                whole_pieces.push(RelativeSegment {
+                    start,
+                    end,
+                    text: s.text.clone(),
+                });
+            }
+        } else if !a.tokens.is_empty() && a.timestamps.len() == a.tokens.len() {
             timed.extend(tokens_in_core(p, &a.tokens, &a.timestamps));
         } else {
             let text = a.text.trim();
@@ -347,8 +605,10 @@ pub(crate) fn transcribe_pieces(
     progress(1.0);
 
     let language = match model {
-        LocalModelId::EnglishFast => Some("en".to_string()),
-        LocalModelId::Multilingual => {
+        LocalModelId::EnglishFast | LocalModelId::EnglishWords | LocalModelId::ParakeetEn => {
+            Some("en".to_string())
+        }
+        LocalModelId::Multilingual | LocalModelId::WhisperSmall => {
             let mut v: Vec<(String, usize)> = langs.into_iter().collect();
             v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             v.into_iter().next().map(|(l, _)| l)
@@ -379,6 +639,21 @@ mod tests {
     use super::*;
     use crate::audio::SAMPLE_RATE;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn parakeet_en_pieces_never_pass_30_seconds() {
+        let opts = chunking_for(LocalModelId::ParakeetEn);
+        // Five minutes with no silence at all: every cut is a hard cut.
+        let plan = crate::chunking::plan_chunks(&[], 300.0, &opts);
+        assert!(plan.len() >= 10);
+        for piece in &plan {
+            assert!(piece.extract_dur_sec <= 30.0 + 1e-9, "{piece:?}");
+        }
+        let last = plan.last().unwrap();
+        assert!(last.extract_start_sec + last.extract_dur_sec >= 300.0 - 1e-6);
+        // The 110M models keep their long pieces.
+        assert_eq!(chunking_for(LocalModelId::EnglishWords).max_sec, 180.0);
+    }
 
     /// Speech-like noise (loud) with quiet gaps at the given seconds.
     fn recording(total_sec: f64, quiet: &[(f64, f64)]) -> Vec<f32> {
@@ -420,6 +695,7 @@ mod tests {
                 tokens: (0..words).map(|i| format!(" w{i}")).collect(),
                 timestamps: (0..words).map(|i| i as f64 * 2.0).collect(),
                 lang: None,
+                segments: Vec::new(),
             })
         }
     }
@@ -438,6 +714,41 @@ mod tests {
             }) as Box<dyn Decoder>)
         });
         (f, calls)
+    }
+
+    #[test]
+    fn a_warm_decoder_is_reused_until_its_words_change() {
+        let builds = Arc::new(AtomicUsize::new(0));
+        let counting = |builds: Arc<AtomicUsize>| -> Factory {
+            let (inner, _) = factory(None, None);
+            Arc::new(move || {
+                builds.fetch_add(1, Ordering::SeqCst);
+                inner()
+            })
+        };
+        let key = |words: &[&str]| warm::Key {
+            model: LocalModelId::EnglishWords,
+            dir: std::path::PathBuf::from("warm-reuse-test"),
+            words: words.iter().map(|w| w.to_string()).collect(),
+        };
+        let pcm = recording(6.0, &[]);
+        let run = |k: &warm::Key| {
+            transcribe_pieces_with(
+                &pcm,
+                LocalModelId::EnglishWords,
+                counting(builds.clone()),
+                Some(k),
+                &mut |_| {},
+                &CancelToken::new(),
+            )
+            .unwrap()
+        };
+        let first = key(&["Clipy"]);
+        run(&first);
+        run(&first);
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second call reuses the loaded decoder");
+        run(&key(&["Clipy", "Parakeet"]));
+        assert_eq!(builds.load(Ordering::SeqCst), 2, "new dictionary words load a new decoder");
     }
 
     #[test]
@@ -537,6 +848,7 @@ mod tests {
                     tokens: vec!["words".into()],
                     timestamps: vec![],
                     lang: Some("de".into()),
+                    segments: Vec::new(),
                 })
             }
         }
@@ -567,6 +879,107 @@ mod tests {
             .segments
             .iter()
             .all(|s| s.end_ms <= 25_000 || s.start_ms >= 75_000));
+    }
+
+    #[test]
+    fn segment_timed_pieces_land_on_the_timeline_and_the_stop_flag_arrives() {
+        // Answers every piece with two timed segments, the second running
+        // past the piece's end (Whisper pads to 30 s).
+        struct Timed {
+            stop_seen: Arc<AtomicUsize>,
+        }
+        impl Decoder for Timed {
+            fn decode(&mut self, samples: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                let dur = samples.len() as f64 / SAMPLE_RATE as f64;
+                Ok(PieceAnswer {
+                    text: "ignored".into(),
+                    lang: Some("en".into()),
+                    segments: vec![
+                        RelativeSegment {
+                            start: 0.5,
+                            end: 2.0,
+                            text: "first".into(),
+                        },
+                        RelativeSegment {
+                            start: dur - 1.0,
+                            end: dur + 5.0,
+                            text: "last".into(),
+                        },
+                    ],
+                    ..PieceAnswer::default()
+                })
+            }
+            fn set_stop(&mut self, _stop: Arc<AtomicBool>) {
+                self.stop_seen.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let stop_seen = Arc::new(AtomicUsize::new(0));
+        let s = stop_seen.clone();
+        let f: Factory = Arc::new(move || {
+            Ok(Box::new(Timed {
+                stop_seen: s.clone(),
+            }) as Box<dyn Decoder>)
+        });
+        let pcm = recording(60.0, &[(24.0, 25.0), (48.0, 49.0)]);
+        let t = transcribe_pieces(
+            &pcm,
+            LocalModelId::WhisperSmall,
+            f,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            stop_seen.load(Ordering::SeqCst),
+            1,
+            "one worker, told its stop flag once"
+        );
+        assert_eq!(t.engine, "local:whisper-small");
+        assert_eq!(t.language.as_deref(), Some("en"));
+        let texts: Vec<&str> = t.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts.iter().filter(|t| **t == "first").count(),
+            texts.len() / 2
+        );
+        assert!(!texts.contains(&"ignored"));
+        // No segment runs past the recording, and none overlap.
+        assert!(
+            t.segments.iter().all(|s| s.end_ms <= 60_000),
+            "{:?}",
+            t.segments
+        );
+        for w in t.segments.windows(2) {
+            assert!(w[0].end_ms <= w[1].start_ms, "{:?}", t.segments);
+        }
+    }
+
+    #[test]
+    fn whisper_small_without_its_engine_says_so() {
+        if WHISPER_ENGINE_AVAILABLE {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("whisper-small");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ggml-small-q5_1.bin"), b"x").unwrap();
+        std::fs::write(
+            dir.join(".installed.json"),
+            br#"{"model":"whisper-small","version":"whisper-small-q5_1-1"}"#,
+        )
+        .unwrap();
+        let err = transcribe_local_with_words(
+            &[0.0; 16],
+            LocalModelId::WhisperSmall,
+            Some(root.path()),
+            &["Clipy".to_string()],
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "This build of Clipy has no Whisper engine."
+        );
     }
 
     #[test]

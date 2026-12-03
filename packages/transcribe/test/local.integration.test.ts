@@ -14,7 +14,11 @@ import { hasCommand, tempDir } from "./helpers.js";
 
 const enabled = process.env.CLIPY_TEST_MODELS === "1" && hasCommand("espeak-ng");
 const modelDir = process.env.CLIPY_TEST_MODEL_DIR || defaultModelDir();
-const dir = tempDir();
+let dir: string;
+
+beforeAll(() => {
+  dir = tempDir();
+});
 
 const SENTENCE = "The quick brown fox jumps over the lazy dog. Please open the settings page and click save.";
 
@@ -105,6 +109,14 @@ describe.runIf(enabled)("local models (CLIPY_TEST_MODELS=1)", () => {
       LOCAL_CHUNKING["english-fast"] = saved;
     }
   }, 300_000);
+
+  it("uses the selected language for a one-word Spanish reply", async () => {
+    const wav = join(dir, "si.wav");
+    speak("Sí.", wav, "es");
+    const r = await transcribe(wav, { kind: "local", model: "multilingual", language: "es" }, { modelDir, threads: 1 });
+    expect(r.language).toBe("es");
+    expect(words(r)).toMatch(/s[ií]/);
+  }, 120_000);
 
   it("multilingual detects the language and covers a minute of speech in 30 s windows", async () => {
     const es = join(dir, "es.wav");

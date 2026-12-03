@@ -2,9 +2,9 @@
 
 use serde::Deserialize;
 
-use super::http::{client, request_json, upload_body};
+use super::http::{client, request_json_retrying, upload_body};
 use super::{engine_name, AudioInput};
-use crate::chunking::{group_words_into_segments, to_timeline, RelativeSegment, TimedWord};
+use crate::chunking::{group_words_for_language, to_timeline_within, RelativeSegment, TimedWord};
 use crate::error::{ProviderError, Result};
 use crate::util::join_url;
 use crate::Transcript;
@@ -67,17 +67,26 @@ pub(crate) fn transcribe(
         ("utterances", "true"),
         ("detect_language", "true"),
     ];
-    let req = client()?
-        .post(&url)
-        .query(&query)
-        .header("Authorization", format!("Token {api_key}"))
-        .header("Content-Type", "audio/wav")
-        .body(upload_body(input.wav(), input.cancel));
-    let raw = request_json(PROVIDER, req, input.cancel)?;
+    let http = client()?;
+    let raw = request_json_retrying(PROVIDER, input.cancel, || {
+        Ok(http
+            .post(&url)
+            .query(&query)
+            .header("Authorization", format!("Token {api_key}"))
+            .header("Content-Type", "audio/wav")
+            .body(upload_body(input.wav(), input.cancel)))
+    })?;
     let parsed: Answer = serde_json::from_value(raw)
         .map_err(|_| ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape")))?;
     let channel = parsed.results.channels.and_then(|c| c.into_iter().next());
-    let language = channel.as_ref().and_then(|c| c.detected_language.clone());
+    // Deepgram's detected_language is already a bare ISO 639-1 code in
+    // practice, but normalize it the same way every other provider's value
+    // is, so a region tag or unexpected case still comes out clean.
+    let language = super::language::language_code(
+        channel
+            .as_ref()
+            .and_then(|c| c.detected_language.as_deref()),
+    );
     let segments: Vec<RelativeSegment> = match parsed.results.utterances {
         Some(u) if !u.is_empty() => u
             .into_iter()
@@ -100,11 +109,11 @@ pub(crate) fn transcribe(
                     text: w.punctuated_word.unwrap_or(w.word),
                 })
                 .collect();
-            group_words_into_segments(&words, " ")
+            group_words_for_language(&words, language.as_deref(), None)
         }
     };
     Ok(Transcript {
-        segments: to_timeline(segments),
+        segments: to_timeline_within(segments, input.duration_sec()),
         engine: engine_name(PROVIDER, Some(model)),
         language,
         gaps: Vec::new(),

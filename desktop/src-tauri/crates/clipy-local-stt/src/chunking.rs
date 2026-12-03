@@ -179,12 +179,28 @@ pub struct PieceResult {
 /// Put every piece's segments on the recording's timeline, keep each segment
 /// only from the piece whose core holds its centre (so overlap is never
 /// transcribed twice), then sort and nudge so segments never overlap.
+///
+/// Providers sometimes answer with times outside the audio they were sent (a
+/// start just below 0, or an end past the last sample). Each segment is
+/// clamped to its piece's audio, and to the recording's start, and a segment
+/// that lies wholly outside that audio, zero-length ones included, is dropped.
 pub fn merge_pieces(pieces: &[PieceResult]) -> Vec<Segment> {
     let mut kept: Vec<(f64, f64, String)> = Vec::new();
     for PieceResult { plan, segments } in pieces {
+        let audio_start = plan.extract_start_sec.max(0.0);
+        let audio_end = plan.extract_start_sec + plan.extract_dur_sec;
+        let clamp = |t: f64| t.max(audio_start).min(audio_end);
         for s in segments {
-            let start = s.start + plan.extract_start_sec;
-            let end = s.end.max(s.start) + plan.extract_start_sec;
+            let raw_start = s.start + plan.extract_start_sec;
+            let raw_end = s.end.max(s.start) + plan.extract_start_sec;
+            if raw_end < audio_start || raw_start > audio_end {
+                continue;
+            }
+            let start = clamp(raw_start);
+            let end = clamp(raw_end);
+            if end <= start && raw_end > raw_start {
+                continue;
+            }
             let centre = (start + end) / 2.0;
             if centre < plan.keep_start_sec || centre >= plan.keep_end_sec {
                 continue;
@@ -303,11 +319,16 @@ pub fn tokens_in_core(
 
 /// Segments that are already on the recording's timeline (seconds) as sorted, non-overlapping ms segments.
 pub fn to_timeline(segments: Vec<RelativeSegment>) -> Vec<Segment> {
+    to_timeline_within(segments, f64::INFINITY)
+}
+
+/// As `to_timeline`, kept inside a recording of `total_sec` seconds.
+pub fn to_timeline_within(segments: Vec<RelativeSegment>, total_sec: f64) -> Vec<Segment> {
     merge_pieces(&[PieceResult {
         plan: ChunkPlan {
             index: 0,
             extract_start_sec: 0.0,
-            extract_dur_sec: f64::INFINITY,
+            extract_dur_sec: total_sec,
             keep_start_sec: f64::NEG_INFINITY,
             keep_end_sec: f64::INFINITY,
             hard_cut: false,
@@ -324,73 +345,278 @@ pub struct TimedWord {
     pub text: String,
 }
 
+/// Closing quotes and brackets that may follow a sentence end, and the
+/// sentence ends themselves: the same sets as `SENTENCE_END` in
+/// packages/transcribe/src/chunking.ts (ASCII, curly and CJK quotes, the
+/// ellipsis and the full-width marks).
+const SENTENCE_CLOSERS: [char; 10] = [
+    '"', '\'', '\u{2019}', '\u{201D}', ')', ']', '}', '\u{300D}', '\u{300F}', '\u{FF09}',
+];
+const SENTENCE_ENDS: [char; 7] = [
+    '.', '!', '?', '\u{2026}', '\u{3002}', '\u{FF01}', '\u{FF1F}',
+];
+
 fn ends_sentence(s: &str) -> bool {
-    let t = s.trim_end_matches(['"', '\'', ')', ']']);
-    t.ends_with(['.', '!', '?', '\u{3002}', '\u{FF01}', '\u{FF1F}'])
+    s.trim_end_matches(SENTENCE_CLOSERS)
+        .ends_with(SENTENCE_ENDS)
 }
 
 fn tidy_punctuation(s: &str) -> String {
-    // " ," -> "," for , . ! ? ; : (the TS regex /\s+([,.!?;:])/g).
+    // " ," -> "," for a run of , . ! ? ; : that ends at whitespace or the end
+    // (the TS regex /\s+([,.!?;:]+)(?=\s|$)/g). A word that only starts with a
+    // dot (".env", ".NET", ".5") keeps its space.
+    let is_punct = |c: char| matches!(c, ',' | '.' | '!' | '?' | ';' | ':');
+    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
-    let mut pending_ws = String::new();
-    for c in s.chars() {
-        if c.is_whitespace() {
-            pending_ws.push(c);
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            let ws_end = (i..chars.len())
+                .find(|&j| !chars[j].is_whitespace())
+                .unwrap_or(chars.len());
+            let run_end = (ws_end..chars.len())
+                .find(|&j| !is_punct(chars[j]))
+                .unwrap_or(chars.len());
+            let stands_alone =
+                run_end > ws_end && (run_end == chars.len() || chars[run_end].is_whitespace());
+            if !stands_alone {
+                out.extend(&chars[i..ws_end]);
+            }
+            i = ws_end;
             continue;
         }
-        if !matches!(c, ',' | '.' | '!' | '?' | ';' | ':') {
-            out.push_str(&pending_ws);
-        }
-        pending_ws.clear();
-        out.push(c);
+        out.push(chars[i]);
+        i += 1;
     }
-    out.push_str(&pending_ws);
     out
 }
 
 /// Group words into readable segments: break at a sentence end once a segment
 /// has a few seconds in it, at a long pause, or once it runs too long.
 pub fn group_words_into_segments(words: &[TimedWord], joiner: &str) -> Vec<RelativeSegment> {
-    let mut segs = Vec::new();
-    let mut cur: Vec<&TimedWord> = Vec::new();
-    let flush = |cur: &mut Vec<&TimedWord>, segs: &mut Vec<RelativeSegment>| {
-        if cur.is_empty() {
-            return;
-        }
+    let placed: Vec<Placed> = words
+        .iter()
+        .map(|word| Placed { word, before: None })
+        .collect();
+    group_placed(&placed, |cur| {
         let joined = cur
             .iter()
-            .map(|w| w.text.trim())
+            .map(|p| p.word.text.trim())
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join(joiner);
-        let text = tidy_punctuation(&joined).trim().to_string();
+        tidy_punctuation(&joined)
+    })
+}
+
+/// `group_words_into_segments` for a transcript in `language`: scripts written
+/// without spaces between words (Japanese, Chinese, Thai, Lao, Khmer, Burmese)
+/// take the spacing of the provider's display `transcript` when every word
+/// matches it in order, and otherwise only a space between two Latin words
+/// ("GitHub Actions"). Every other language is joined with spaces.
+/// `groupWordsForLanguage` in packages/transcribe/src/chunking.ts.
+pub fn group_words_for_language(
+    words: &[TimedWord],
+    language: Option<&str>,
+    transcript: Option<&str>,
+) -> Vec<RelativeSegment> {
+    if !is_unspaced_language(language) {
+        return group_words_into_segments(words, " ");
+    }
+    let aligned = transcript.and_then(|t| words_with_transcript_spacing(words, t));
+    let placed: Vec<Placed> = match &aligned {
+        Some(a) => a
+            .iter()
+            .map(|(word, before)| Placed {
+                word,
+                before: Some(before.as_str()),
+            })
+            .collect(),
+        None => words
+            .iter()
+            .map(|word| Placed { word, before: None })
+            .collect(),
+    };
+    group_placed(&placed, |cur| {
+        let mut out = String::new();
+        for (i, p) in cur.iter().enumerate() {
+            if i > 0 {
+                out.push_str(unspaced_separator(cur[i - 1], p));
+            }
+            out.push_str(&p.word.text);
+        }
+        out
+    })
+}
+
+/// A word and, when the display transcript gave it, the whitespace before it.
+struct Placed<'w> {
+    word: &'w TimedWord,
+    before: Option<&'w str>,
+}
+
+fn group_placed<'w>(
+    words: &[Placed<'w>],
+    join: impl Fn(&[&Placed<'w>]) -> String,
+) -> Vec<RelativeSegment> {
+    let mut segs = Vec::new();
+    let mut cur: Vec<&Placed<'w>> = Vec::new();
+    let mut segment_end = 0.0_f64;
+    let flush = |cur: &mut Vec<&Placed<'w>>, segment_end: f64, segs: &mut Vec<RelativeSegment>| {
+        if cur.is_empty() {
+            return;
+        }
+        let text = join(cur).trim().to_string();
         if !text.is_empty() {
-            let first = cur[0];
-            let last = cur[cur.len() - 1];
             segs.push(RelativeSegment {
-                start: first.start,
-                end: last.end.max(first.start),
+                start: cur[0].word.start,
+                end: segment_end,
                 text,
             });
         }
         cur.clear();
     };
-    for w in words {
+    for p in words {
+        let w = p.word;
         if w.text.trim().is_empty() {
             continue;
         }
-        if let Some(last) = cur.last() {
-            if w.start - last.end > SEGMENT_GAP_SEC || w.end - cur[0].start > SEGMENT_MAX_SEC {
-                flush(&mut cur, &mut segs);
-            }
+        if !cur.is_empty()
+            && (w.start - segment_end > SEGMENT_GAP_SEC
+                || w.end - cur[0].word.start > SEGMENT_MAX_SEC)
+        {
+            flush(&mut cur, segment_end, &mut segs);
         }
-        cur.push(w);
-        if ends_sentence(w.text.trim()) && w.end - cur[0].start >= 3.0 {
-            flush(&mut cur, &mut segs);
+        // Overlapping word timestamps can end out of order.
+        let word_end = w.start.max(w.end);
+        segment_end = if cur.is_empty() {
+            word_end
+        } else {
+            segment_end.max(word_end)
+        };
+        cur.push(p);
+        if ends_sentence(w.text.trim()) && w.end - cur[0].word.start >= 3.0 {
+            flush(&mut cur, segment_end, &mut segs);
         }
     }
-    flush(&mut cur, &mut segs);
+    flush(&mut cur, segment_end, &mut segs);
     segs
+}
+
+/// ISO 639-1 or 639-3 tags of scripts written without spaces, with or without
+/// a region or script subtag (`UNSPACED_LANGUAGE` in chunking.ts).
+fn is_unspaced_language(language: Option<&str>) -> bool {
+    let tag = language.unwrap_or("").trim().to_ascii_lowercase();
+    let base = tag.split(['-', '_']).next().unwrap_or("");
+    matches!(
+        base,
+        "ja" | "jpn"
+            | "zh"
+            | "zho"
+            | "chi"
+            | "cmn"
+            | "yue"
+            | "th"
+            | "tha"
+            | "lo"
+            | "lao"
+            | "km"
+            | "khm"
+            | "my"
+            | "mya"
+            | "bur"
+    )
+}
+
+/// The words with the whitespace the display transcript puts before each, or
+/// None when a word does not match the transcript in order.
+fn words_with_transcript_spacing(
+    words: &[TimedWord],
+    text: &str,
+) -> Option<Vec<(TimedWord, String)>> {
+    let mut aligned = Vec::new();
+    let mut offset = 0;
+    for word in words {
+        let token = word.text.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let gap = offset;
+        offset += text[offset..].len() - text[offset..].trim_start().len();
+        if !text[offset..].starts_with(token) {
+            return None;
+        }
+        aligned.push((
+            TimedWord {
+                start: word.start,
+                end: word.end,
+                text: token.to_string(),
+            },
+            text[gap..offset].to_string(),
+        ));
+        offset += token.len();
+    }
+    text[offset..].trim().is_empty().then_some(aligned)
+}
+
+/// A letter of the Latin script (`\p{Script=Latin}` in chunking.ts, fullwidth
+/// forms included) or an ASCII digit.
+fn is_latin_or_digit(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '\u{AA}'
+                | '\u{BA}'
+                | '\u{C0}'..='\u{D6}'
+                | '\u{D8}'..='\u{F6}'
+                | '\u{F8}'..='\u{2AF}'
+                | '\u{1E00}'..='\u{1EFF}'
+                | '\u{2C60}'..='\u{2C7F}'
+                | '\u{A720}'..='\u{A7FF}'
+                | '\u{AB30}'..='\u{AB64}'
+                | '\u{FF21}'..='\u{FF3A}'
+                | '\u{FF41}'..='\u{FF5A}'
+        )
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{300}'..='\u{36F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// The separator between two words in an unspaced script (`unspacedSeparator`):
+/// the transcript's own, else nothing between single letters or digits
+/// ("80%"), a space between two Latin words, and nothing otherwise.
+fn unspaced_separator<'w>(previous: &Placed<'_>, next: &Placed<'w>) -> &'w str {
+    if let Some(before) = next.before {
+        return before;
+    }
+    let single = |t: &str| {
+        let mut chars = t.chars();
+        chars.next().is_some_and(is_latin_or_digit) && chars.next().is_none()
+    };
+    let (prev, next) = (previous.word.text.as_str(), next.word.text.as_str());
+    if single(prev) && single(next) {
+        return "";
+    }
+    let ends_latin = prev
+        .trim_end_matches([',', '.', ';', ':', '!', '?'])
+        .trim_end_matches(is_combining_mark)
+        .chars()
+        .next_back()
+        .is_some_and(is_latin_or_digit);
+    let starts_latin = next.chars().next().is_some_and(is_latin_or_digit);
+    if ends_latin && starts_latin {
+        " "
+    } else {
+        ""
+    }
 }
 
 #[cfg(test)]
@@ -627,5 +853,300 @@ mod tests {
         let g = group_words_into_segments(&words, " ");
         let texts: Vec<_> = g.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["This is fine.", "Then,", "later"]);
+    }
+
+    fn word(start: f64, end: f64, text: &str) -> TimedWord {
+        TimedWord {
+            start,
+            end,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn word_group_preserves_the_furthest_end() {
+        let words = [word(0.0, 2.4, "Save"), word(0.5, 0.8, "it")];
+        let segments = to_timeline(group_words_into_segments(&words, " "));
+
+        assert_eq!(
+            segments,
+            vec![Segment {
+                start_ms: 0,
+                end_ms: 2400,
+                text: "Save it".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn word_groups_split_at_real_pauses() {
+        let words = [
+            word(0.0, 2.4, "Save"),
+            word(0.5, 0.8, "it"),
+            word(2.6, 2.8, "now"),
+            word(4.0, 4.2, "Done"),
+        ];
+        let segments = group_words_into_segments(&words, " ");
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].text, "Save it now");
+        assert_eq!(segments[0].end, 2.8);
+        assert_eq!(segments[1].text, "Done");
+        assert_eq!(segments[1].start, 4.0);
+    }
+
+    fn rel(start: f64, end: f64, text: &str) -> RelativeSegment {
+        RelativeSegment {
+            start,
+            end,
+            text: text.into(),
+        }
+    }
+
+    fn whole(total: f64) -> ChunkPlan {
+        ChunkPlan {
+            index: 0,
+            extract_start_sec: 0.0,
+            extract_dur_sec: total,
+            keep_start_sec: f64::NEG_INFINITY,
+            keep_end_sec: f64::INFINITY,
+            hard_cut: false,
+        }
+    }
+
+    #[test]
+    fn merge_clamps_segments_to_the_audio_each_piece_was_given() {
+        let m = merge_pieces(&[PieceResult {
+            plan: whole(4.0),
+            segments: vec![
+                rel(-0.2, 1.0, "before zero"),
+                rel(3.5, 30.0, "past the end"),
+            ],
+        }]);
+        let times: Vec<_> = m.iter().map(|s| (s.start_ms, s.end_ms)).collect();
+        assert_eq!(times, vec![(0, 1000), (3500, 4000)]);
+    }
+
+    #[test]
+    fn merge_drops_segments_wholly_outside_the_audio_zero_length_included() {
+        let m = merge_pieces(&[PieceResult {
+            plan: whole(4.0),
+            segments: vec![
+                rel(-3.0, -1.0, "before"),
+                rel(-1.0, -1.0, "point before"),
+                rel(1.0, 2.0, "inside"),
+                rel(11.0, 12.0, "after"),
+                rel(30.0, 30.0, "Thank you."),
+                rel(31.0, 30.0, "reversed"),
+            ],
+        }]);
+        let texts: Vec<_> = m.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["inside"]);
+    }
+
+    #[test]
+    fn merge_keeps_zero_length_segments_inside_the_audio_and_at_its_edges() {
+        let m = merge_pieces(&[PieceResult {
+            plan: whole(4.0),
+            segments: vec![
+                rel(0.0, 0.0, "at the start"),
+                rel(2.0, 2.0, "inside"),
+                rel(4.0, 4.0, "at the end"),
+            ],
+        }]);
+        let texts: Vec<_> = m.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["at the start", "inside", "at the end"]);
+    }
+
+    #[test]
+    fn to_timeline_within_stays_inside_the_recording() {
+        let segs = vec![rel(-0.25, 1.0, "a"), rel(4.0, 5.5, "b"), rel(6.0, 7.0, "c")];
+        let times: Vec<_> = to_timeline_within(segs.clone(), 5.0)
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms))
+            .collect();
+        assert_eq!(times, vec![(0, 1000), (4000, 5000)]);
+        // Unbounded, only the start of the recording applies.
+        let times: Vec<_> = to_timeline(segs)
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms))
+            .collect();
+        assert_eq!(times, vec![(0, 1000), (4000, 5500), (6000, 7000)]);
+    }
+
+    /// The same sentence ends as `groupWordsIntoSegments` in
+    /// packages/transcribe (its test "breaks after viewer-supported sentence
+    /// ending"), so the desktop app and the CLI cut a transcript alike.
+    #[test]
+    fn words_break_after_every_sentence_end_the_ts_grouper_knows() {
+        let ends = [
+            "done.",
+            "done!",
+            "done?",
+            "終わり。",
+            "終わり！",
+            "終わり？",
+            "wait…",
+            "done.\u{201D}",
+            "done.\u{2019}",
+            "done.\"",
+            "done.)",
+            "done.]",
+            "done.}",
+            "「終わり。」",
+            "『終わり。』",
+            "（終わり。）",
+        ];
+        let missed: Vec<&str> = ends
+            .into_iter()
+            .filter(|text| {
+                let words = vec![
+                    TimedWord {
+                        start: 0.0,
+                        end: 3.0,
+                        text: (*text).into(),
+                    },
+                    TimedWord {
+                        start: 3.1,
+                        end: 3.5,
+                        text: "Next".into(),
+                    },
+                ];
+                let g = group_words_into_segments(&words, " ");
+                let texts: Vec<_> = g.iter().map(|s| s.text.as_str()).collect();
+                texts != vec![*text, "Next"]
+            })
+            .collect();
+        assert!(missed.is_empty(), "no segment break after {missed:?}");
+    }
+
+    fn joined(texts: &[&str]) -> String {
+        let words: Vec<TimedWord> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| TimedWord {
+                start: i as f64 * 0.3,
+                end: i as f64 * 0.3 + 0.3,
+                text: (*t).into(),
+            })
+            .collect();
+        group_words_into_segments(&words, " ")[0].text.clone()
+    }
+
+    #[test]
+    fn words_starting_with_a_dot_keep_their_space() {
+        assert_eq!(
+            joined(&["Open", "the", ".env", "file"]),
+            "Open the .env file"
+        );
+        assert_eq!(joined(&["It's", "a", ".NET", "app."]), "It's a .NET app.");
+        assert_eq!(joined(&["about", ".5", "seconds"]), "about .5 seconds");
+        assert_eq!(joined(&["rename", "it", ".tsx"]), "rename it .tsx");
+    }
+
+    #[test]
+    fn punctuation_words_still_join() {
+        assert_eq!(joined(&["Yes", ",", "and", "no", "."]), "Yes, and no.");
+        assert_eq!(joined(&["wait", "...", "what", "?!"]), "wait... what?!");
+        assert_eq!(
+            joined(&["Note", ":", "done", ";", "next"]),
+            "Note: done; next"
+        );
+    }
+
+    // The same cases as groupWordsForLanguage in packages/transcribe/test/chunking.test.ts.
+    fn timed(texts: &[&str]) -> Vec<TimedWord> {
+        let step = 1.0 / texts.len() as f64;
+        texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| TimedWord {
+                start: i as f64 * step,
+                end: (i + 1) as f64 * step,
+                text: (*t).into(),
+            })
+            .collect()
+    }
+
+    fn for_language(texts: &[&str], language: &str, transcript: Option<&str>) -> String {
+        let segs = group_words_for_language(&timed(texts), Some(language), transcript);
+        assert_eq!(segs.len(), 1, "{segs:?}");
+        segs[0].text.clone()
+    }
+
+    #[test]
+    fn unspaced_scripts_join_words_without_spaces() {
+        for (language, first, second, expected) in [
+            ("ja-JP", "画面を", "開く", "画面を開く"),
+            ("lo", "ຂອບ", "ໃຈ", "ຂອບໃຈ"),
+            ("khm", "អរ", "គុណ", "អរគុណ"),
+            ("mya", "ကျေးဇူး", "တင်ပါတယ်", "ကျေးဇူးတင်ပါတယ်"),
+            ("th", "ขอบ", "คุณ", "ขอบคุณ"),
+            ("ko-KR", "화면을", "여세요", "화면을 여세요"),
+            ("und", "read", "on", "read on"),
+            ("en", "Hello", "world", "Hello world"),
+        ] {
+            assert_eq!(
+                for_language(&[first, second], language, None),
+                expected,
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn unspaced_scripts_keep_spaces_between_latin_words_and_none_inside_numbers() {
+        assert_eq!(
+            for_language(&["GitHub", "Actions", "を", "使う"], "ja", None),
+            "GitHub Actionsを使う"
+        );
+        assert_eq!(
+            for_language(&["省", "下", "8", "0", "%"], "zh", None),
+            "省下80%"
+        );
+    }
+
+    #[test]
+    fn unspaced_scripts_take_the_transcript_spacing_only_when_every_word_matches() {
+        assert_eq!(
+            for_language(
+                &["GitHub", "Actions", "を", "使う"],
+                "ja",
+                Some("GitHub Actions を使う")
+            ),
+            "GitHub Actions を使う"
+        );
+        for language in ["ZH_hant", "cmn", "yue"] {
+            assert_eq!(
+                for_language(&["省", "下", "8", "0", "%"], language, Some("省 下80%额外")),
+                "省下80%"
+            );
+        }
+    }
+
+    #[test]
+    fn unspaced_scripts_still_break_at_a_sentence_end() {
+        let words = vec![
+            TimedWord {
+                start: 0.1,
+                end: 1.1,
+                text: "まだ".into(),
+            },
+            TimedWord {
+                start: 1.1,
+                end: 3.2,
+                text: "です。".into(),
+            },
+            TimedWord {
+                start: 3.3,
+                end: 3.8,
+                text: "次".into(),
+            },
+        ];
+        let texts: Vec<String> = group_words_for_language(&words, Some("ja-JP"), None)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(texts, vec!["まだです。", "次"]);
     }
 }
