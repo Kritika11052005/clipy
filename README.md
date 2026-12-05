@@ -5,7 +5,7 @@
 <h1 align="center">Clipy</h1>
 
 <p align="center">
-	The open-source, AI-native screen recorder. Let your AI agents watch any video and see your screen.
+	The open-source, AI-native screen recorder for Claude Code, Codex and Cursor. Let your AI agents watch any video and see your screen.
 </p>
 
 <p align="center">
