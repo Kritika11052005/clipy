@@ -1,12 +1,27 @@
 //! Agent bridge — lets a LOCAL AI agent (Claude Code in the user's terminal,
 //! via `clipy record --source mac-screen` / `clipy session … `) trigger real
-//! screen recordings through the running Clipy app.
+//! screen recordings through the running Clipy app. On Linux the CLI's name
+//! for the same source is `linux-screen`: the app itself never sees the name,
+//! only the request, so the two differ only in which discovery file the CLI
+//! reads (below). The discovery file and `status` carry `platform`
+//! (`macos`, `windows`, `linux`) so a client can check it reached the app it
+//! meant to.
 //!
 //! Transport: a Unix domain socket or a local Windows named pipe. Protocol: one JSON
 //! request line per connection, one JSON response line back, connection
 //! closes. Discovery: `agent-bridge.json` in the edition's discovery directory,
 //! written atomically with user-only permissions, containing
-//! `{socketPath, token, pid, appVersion, protocolVersion}`.
+//! `{socketPath, token, pid, appVersion, protocolVersion}`. Where that is:
+//! - macOS: `~/Library/Application Support/Clipy Local/agent-bridge.json`,
+//!   socket `~/Library/Application Support/online.clipy.local/agent-bridge.sock`;
+//! - Linux: `$XDG_DATA_HOME/Clipy Local/agent-bridge.json` (`~/.local/share`
+//!   when unset), socket `$XDG_DATA_HOME/online.clipy.local/agent-bridge.sock`;
+//! - Windows: `%APPDATA%\Clipy Local\agent-bridge.json`, a named pipe.
+//!
+//! (`Clipy` in place of `Clipy Local` for the official app.) A request is one
+//! line, `{"token": "<token>", "cmd": "status" | "sources" | "start" | "mark"
+//! | "stop" | "abort", ...}`, and the answer is one line, `{"ok": true,
+//! "data": ...}` or `{"ok": false, "error": {"code", "message"}}`.
 //!
 //! Security model (layered):
 //! - the endpoint and discovery file are 0600 on Unix; on Windows their
@@ -45,7 +60,7 @@ use std::time::Instant;
 use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 #[cfg(any(unix, windows))]
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
@@ -304,10 +319,14 @@ struct BridgeDiscovery<'a> {
     /// before protocol 4, whose official edition always uploads.
     #[serde(rename = "localTakes")]
     local_takes: bool,
+    /// `std::env::consts::OS` of the app (`macos`, `windows`, `linux`).
+    /// Additive: absent in files from older apps.
+    platform: &'a str,
 }
 
 /// `~/Library/Application Support/Clipy` (`Clipy Local` for the local
-/// edition): the sibling of the app data dir. Derived from `data_dir`'s parent
+/// edition) on macOS, `~/.local/share/Clipy Local` on Linux: the sibling of
+/// the app data dir. Derived from `data_dir`'s parent
 /// rather than `$HOME` so it tracks whatever base Tauri resolved (and stays
 /// correct under a redirected HOME in tests).
 fn discovery_dir_path(data_dir: &Path) -> PathBuf {
@@ -401,6 +420,7 @@ async fn run(app: AppHandle) -> Result<()> {
         protocol_version: PROTOCOL_VERSION,
         edition: EDITION,
         local_takes: true,
+        platform: std::env::consts::OS,
     })?;
     write_discovery_file(&discovery_path, &discovery)?;
     tracing::info!(
@@ -421,9 +441,17 @@ async fn run(app: AppHandle) -> Result<()> {
 #[cfg(unix)]
 fn bind_socket(data_dir: &Path) -> Result<(String, UnixListener)> {
     let socket_path = data_dir.join("agent-bridge.sock");
-    // Stale socket from a crashed previous instance blocks bind — remove it.
-    // (If another live instance holds it, bind() below fails and we disable
-    // the bridge for this instance rather than fighting over the socket.)
+    // A live instance answers on the socket: leave it the bridge and disable
+    // this instance's, rather than unlinking the socket out from under it.
+    // (The single-instance guard usually keeps a second instance from getting
+    // here, but on Linux it fails open without a session bus.)
+    if std::os::unix::net::UnixStream::connect(&socket_path).is_ok() {
+        anyhow::bail!(
+            "another Clipy instance already serves {}",
+            socket_path.display()
+        );
+    }
+    // A stale socket from a crashed previous instance blocks bind — remove it.
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path).context("bind agent-bridge.sock")?;
     {
@@ -535,6 +563,7 @@ fn cmd_status(app: &AppHandle) -> String {
         "protocolVersion": PROTOCOL_VERSION,
         "edition": EDITION,
         "localTakes": true,
+        "platform": std::env::consts::OS,
         "phase": format!("{:?}", dto.phase),
         "signedIn": auth.bearer_token().is_some(),
         "agentSession": session_json,
@@ -715,7 +744,7 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
             == Some(watchdog_recording_id.as_str());
         if controller_matches {
             tracing::info!("agent bridge: max duration reached — auto-stopping");
-            let _ = finish_session(&app_for_watchdog, true).await;
+            let _ = finish_session(&app_for_watchdog, &StopCause::MaxDuration).await;
         } else {
             tracing::warn!(
                 "agent bridge: watchdog fired but the app is no longer recording this session — dropping stale session"
@@ -817,7 +846,7 @@ async fn cmd_stop(app: &AppHandle) -> String {
         }
         return err_json("no_session", "no active agent recording session");
     }
-    match finish_session(app, false).await {
+    match finish_session(app, &StopCause::Agent).await {
         Ok(result) => ok_json(result),
         Err(err) => err_json("stop_failed", &format!("{err:#}")),
     }
@@ -840,7 +869,7 @@ async fn cmd_abort(app: &AppHandle) -> String {
 }
 
 /// Take the active session for stopping. Callers hold COMMAND_LOCK.
-fn take_live_session(app: &AppHandle) -> Result<AgentSession> {
+fn take_live_session<R: Runtime>(app: &AppHandle<R>) -> Result<AgentSession> {
     let session = SESSION
         .lock()
         .take()
@@ -865,12 +894,70 @@ fn sorted_marks(marks: &[Mark]) -> Vec<Mark> {
     sorted
 }
 
+/// Why an agent session is being stopped.
+enum StopCause {
+    /// The agent's own `stop`.
+    Agent,
+    /// The max-duration watchdog.
+    MaxDuration,
+    /// The recorded source ended by itself (a display unplugged, the screen
+    /// share stopped from the desktop): the user-facing reason.
+    SourceEnded(String),
+}
+
+/// A take whose recorded source ended by itself is stopped here when an
+/// agent session drives it, the way the agent's own `stop` would: the marks,
+/// title and description are saved for local processing, and the agent's
+/// next `stop` gets the take's result with the reason in `sourceEnded`
+/// (instead of `stopped_from_app`, which would be untrue). `false` when no
+/// agent session drives `recording_id`; the caller then stops the take
+/// itself, and also when stopping it here failed, so the caller's own stop
+/// still ends the capture. Only Linux captures report a source ending by
+/// themselves.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) async fn stop_for_source_ended<R: Runtime>(
+    app: &AppHandle<R>,
+    recording_id: &str,
+    reason: &str,
+) -> bool {
+    let ours = || {
+        SESSION
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.recording_id == recording_id)
+    };
+    // Checked before waiting for COMMAND_LOCK, which an agent's `stop` holds
+    // for as long as local processing takes: a take no agent drives must not
+    // keep recording a dead source until then.
+    if !ours() {
+        return false;
+    }
+    let _guard = COMMAND_LOCK.lock().await;
+    if !ours() {
+        return false;
+    }
+    tracing::info!(
+        recording_id,
+        "agent session's source ended; stopping it for the agent"
+    );
+    match finish_session(app, &StopCause::SourceEnded(reason.to_string())).await {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::error!("stopping an agent take whose source ended failed: {err:#}");
+            false
+        }
+    }
+}
+
 /// Stop the active session: a Local take returns its AREC, an uploading take
 /// its share link. Callers hold COMMAND_LOCK.
-async fn finish_session(app: &AppHandle, auto_stopped: bool) -> Result<serde_json::Value> {
+async fn finish_session<R: Runtime>(
+    app: &AppHandle<R>,
+    cause: &StopCause,
+) -> Result<serde_json::Value> {
     let session = take_live_session(app)?;
     if session.mode == RecordingMode::Local {
-        return finish_local_session(app, session, auto_stopped).await;
+        return finish_local_session(app, session, cause).await;
     }
     {
         // agent_mode never starts anything else in Clipy Local.
@@ -880,11 +967,12 @@ async fn finish_session(app: &AppHandle, auto_stopped: bool) -> Result<serde_jso
 
 /// A Local take: stop the capture, hand the marks to local processing, and
 /// wait for the take to be processed into its AREC.
-async fn finish_local_session(
-    app: &AppHandle,
+async fn finish_local_session<R: Runtime>(
+    app: &AppHandle<R>,
     session: AgentSession,
-    auto_stopped: bool,
+    cause: &StopCause,
 ) -> Result<serde_json::Value> {
+    let auto_stopped = !matches!(cause, StopCause::Agent);
     let rec = app.state::<RecordingController>();
     let dir = crate::local::directory(app, &session.recording_id)?;
 
@@ -927,7 +1015,7 @@ async fn finish_local_session(
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
-    let result = local_stop_result(
+    let mut result = local_stop_result(
         &session.recording_id,
         &dir,
         crate::local::read_status(&dir).as_ref(),
@@ -935,6 +1023,9 @@ async fn finish_local_session(
         auto_stopped,
         metadata.bytes,
     );
+    if let StopCause::SourceEnded(reason) = cause {
+        result["sourceEnded"] = serde_json::Value::from(reason.as_str());
+    }
     if auto_stopped {
         *LAST_RESULT.lock() = Some(result.clone());
     }
@@ -1044,6 +1135,28 @@ async fn ensure_consent(app: &AppHandle) -> Result<bool> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_bridge_keeps_its_socket_and_a_stale_one_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("agent-bridge.sock");
+        let live = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+
+        let err = bind_socket(dir.path()).expect_err("a live instance owns the socket");
+        assert!(format!("{err:#}").contains("another Clipy instance"), "{err:#}");
+        // The first instance still answers on its socket.
+        let _client = std::os::unix::net::UnixStream::connect(&socket_path)
+            .expect("the live bridge was not unlinked");
+        live.accept().expect("the live bridge still accepts");
+
+        // Once it is gone, the socket file it left behind is stale.
+        drop(live);
+        assert!(socket_path.exists());
+        let (address, _listener) = bind_socket(dir.path()).expect("a stale socket is replaced");
+        assert_eq!(address, socket_path.to_string_lossy());
+        std::os::unix::net::UnixStream::connect(&socket_path).expect("new bridge answers");
+    }
+
     #[test]
     fn a_window_start_says_how_the_window_is_recorded() {
         let window = CaptureSourceDto::Window { id: 7 };
@@ -1142,10 +1255,76 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             edition: EDITION,
             local_takes: true,
+            platform: std::env::consts::OS,
         })
         .expect("serializes");
         assert_eq!(json["localTakes"], true);
+        assert_eq!(json["platform"], std::env::consts::OS);
         assert!(PROTOCOL_VERSION >= 4);
+    }
+
+    /// The CLI's side of the transport, on a real socket: connect, write one
+    /// JSON line, read one back. Covers the 0600 socket, the token check, a
+    /// malformed request and a command reaching the dispatcher, on macOS and
+    /// Linux alike.
+    #[cfg(unix)]
+    #[test]
+    fn the_unix_socket_speaks_one_json_line_each_way_and_checks_the_token() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (address, listener) = bind_socket(dir.path()).unwrap();
+            assert_eq!(Path::new(&address), dir.path().join("agent-bridge.sock"));
+            let mode = std::fs::metadata(&address).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only this user may connect");
+
+            let server = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..3 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut cmd = None;
+                    handle_connection(stream, "secret", |req| {
+                        cmd = Some(req.cmd.clone());
+                        async move {
+                            ok_json(serde_json::json!({"cmd": req.cmd, "local": req.local}))
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    seen.push(cmd);
+                }
+                seen
+            });
+
+            let ask = |line: String| {
+                let address = address.clone();
+                async move {
+                    let mut stream = tokio::net::UnixStream::connect(&address).await.unwrap();
+                    stream.write_all(line.as_bytes()).await.unwrap();
+                    stream.write_all(b"\n").await.unwrap();
+                    let mut reply = String::new();
+                    BufReader::new(stream).read_line(&mut reply).await.unwrap();
+                    serde_json::from_str::<serde_json::Value>(&reply).unwrap()
+                }
+            };
+            let reply = ask(r#"{"token":"secret","cmd":"start","local":true}"#.into()).await;
+            assert_eq!(reply["ok"], true);
+            assert_eq!(reply["data"]["cmd"], "start");
+            assert_eq!(reply["data"]["local"], true);
+            let reply = ask(r#"{"token":"wrong","cmd":"stop"}"#.into()).await;
+            assert_eq!(reply["error"]["code"], "unauthorized");
+            let reply = ask("not json".into()).await;
+            assert_eq!(reply["error"]["code"], "bad_request");
+
+            let seen = server.await.unwrap();
+            assert_eq!(seen, vec![Some("start".to_string()), None, None]);
+        });
     }
 
     fn local_status(stage: &str, message: &str, dir: &Path) -> crate::local::Status {
