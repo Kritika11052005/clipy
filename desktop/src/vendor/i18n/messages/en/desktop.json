@@ -37,7 +37,9 @@
       "micSilent": "No microphone input detected. Check your mic or choose another input.",
       "micNotStartedMac": "Microphone could not be started. Check macOS Microphone permission or choose another input.",
       "micNotStartedWindows": "Microphone could not be started. Check Settings > Privacy & security > Microphone or choose another input.",
+      "micNotStartedLinux": "Microphone could not be started. Check that a microphone is connected and not muted in your sound settings, or choose another input.",
       "windowsMicStartFailed": "Clipy could not start your microphone, so this recording has no mic audio. Open Settings > Privacy & security > Microphone and allow desktop apps to use it, or choose another microphone.",
+      "linuxMicStartFailed": "Clipy could not start your microphone, so this recording has no mic audio. Check that a microphone is connected and not muted in your sound settings, or choose another microphone.",
       "micPaused": "Microphone paused, {device} disconnected. Waiting for it to return.",
       "micSwitched": "Microphone switched to {device}",
       "recoveryOne": "An unfinished recording is still saved on this computer. Open Clipy to upload or discard it.",
@@ -55,7 +57,11 @@
       "dictateFailed": "Clipy could not turn this dictation into words, so nothing was pasted.",
       "dictateInterrupted": "Dictation stopped because a recording started. Nothing was pasted.",
       "dictateNeedsModelWindows": "Dictate turns your words into text on this PC. Download the transcription model in Clipy Settings, Transcription, then hold the key again.",
-      "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste."
+      "talkCopiedOnlyWindows": "Copied. Press Ctrl+V to paste.",
+      "talkCopiedWhileRecording": "Copied. Press Ctrl+V to paste. Your words are not shown on screen while you record, and are kept in Clipy, Transcribe.",
+      "talkKeptWhileRecording": "Your words are not shown on screen while you record. They are kept in Clipy, Transcribe.",
+      "clipboardClosedWhileRecording": "Clipboard history stays closed while you record, so what you copied stays out of the recording.",
+      "dictateNeedsModelLinux": "Dictate turns your words into text on this computer. Download a transcription model in Clipy Settings, Transcription, then hold the key again."
     },
     "windowTitles": {
       "dictation": "Clipy dictation",
@@ -107,15 +113,44 @@
       "micStartFailedWindows": "Clipy could not start your microphone, so this recording has no mic audio. Open Settings > Privacy & security > Microphone and allow desktop apps to use it, or choose another microphone.",
       "micSilentWindows": "No microphone input detected. Check that your mic is not muted and is allowed in Settings > Privacy & security > Microphone, or choose another input.",
       "micStoppedWindows": "No microphone input detected. Your mic stopped sending audio. Check that it is connected, or choose another input.",
+      "micStartFailedLinux": "Clipy could not start your microphone, so this recording has no mic audio. Check that a microphone is connected and not muted in your sound settings, or choose another microphone.",
+      "micSilentLinux": "No microphone input detected. Check that your mic is not muted in your sound settings, or choose another input.",
       "talkKeyUnsupported": "Use one key on its own: Option, Right Option, Control, Fn, Right Shift or F1 to F20. Letter keys would type while held, and Command would stop Control from highlighting.",
       "dictationMicUnavailable": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings and Microphone access in System Settings, Privacy & Security.",
       "talkKeyInUse": "That key is already used by the other kind of take (Option covers Right Option too). Pick another key, or clear it there first.",
       "dictationMicUnavailableWindows": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings, and that microphone access is on in Windows Settings, Privacy & security, Microphone.",
-      "talkKeyUnsupportedWindows": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Windows key belongs to Windows shortcuts such as Win+H."
+      "talkKeyUnsupportedWindows": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Windows key belongs to Windows shortcuts such as Win+H.",
+      "waylandNoPortalLinux": "Clipy records Wayland through the desktop's screen-sharing portal, and this session has none. Install xdg-desktop-portal and the backend for your desktop (xdg-desktop-portal-gnome, -kde, -wlr or -hyprland) and log in again, or choose an \"X11\" or \"Xorg\" session on the login screen.",
+      "x11NoDisplayLinux": "Clipy could not reach your X11 display, so it cannot record the screen. Start Clipy from your desktop session (DISPLAY must be set), then try again.",
+      "waylandPickWindowLinux": "On Wayland, windows are picked in the system dialog. Choose \"Choose in the system dialog\", then pick the window there.",
+      "waylandNoAreaLinux": "Recording part of the screen isn't available on Wayland yet. Record a screen or a window instead.",
+      "displayDisconnectedLinux": "The display being recorded was disconnected, so the recording stopped. Everything up to that moment is saved.",
+      "x11ServerGoneLinux": "Clipy lost its connection to the X11 display, so the recording stopped. Everything up to that moment is saved.",
+      "screenShareEndedLinux": "Screen sharing was stopped from the desktop, so the recording stopped. Everything up to that moment is saved.",
+      "cameraEndedLinux": "The camera stopped sending pictures, so the recording stopped. Everything up to that moment is saved.",
+      "portalNoPictureLinux": "The screen-sharing portal started but sent no picture.",
+      "screenShareCancelledLinux": "Screen sharing was cancelled in the system dialog.",
+      "portalMissingLinux": "This Wayland desktop has no screen-sharing portal. Install xdg-desktop-portal and the backend for your desktop (xdg-desktop-portal-gnome, -kde, -wlr or -hyprland), then log out and back in.",
+      "portalNoWindowLinux": "This desktop's screen-sharing portal can't share a single window. Record the whole screen instead.",
+      "portalNoScreenLinux": "This desktop's screen-sharing portal can't share a screen.",
+      "sharedSourceGoneLinux": "The shared screen or window went away (closed, unplugged or sharing stopped from the desktop).",
+      "x11DisplayUnsetLinux": "This is an X11 session but DISPLAY is not set, so there is no screen to record. Start Clipy from your desktop session rather than a terminal or service.",
+      "noGraphicalSessionLinux": "No graphical session found (neither WAYLAND_DISPLAY nor DISPLAY is set). Start Clipy from inside your desktop session.",
+      "cameraPermissionLinux": "Clipy can't open the camera. Make sure your user can use video devices (on most systems, the \"video\" group), then try again.",
+      "cameraBusyLinux": "The camera is in use by another app. Close it there, then try again.",
+      "talkKeyUnsupportedLinux": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Super key belongs to your desktop's shortcuts.",
+      "dictationMicUnavailableLinux": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings, and that it is not muted in your sound settings."
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "Choose in the system dialog"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "Start or stop a recording"
     }
   },
   "app": {
     "loading": "Loading Clipy…",
+    "computer": "computer",
     "localEditionMismatch": {
       "title": "This build of Clipy Local is mismatched",
       "body": "Its window was built for Clipy Local, but the app around it is {binary}. Rebuild with pnpm tauri:build (or pnpm tauri:dev) so both halves come from the same edition.",
@@ -155,6 +190,7 @@
     "openRecordingsFolder": "Open recordings folder",
     "showInExplorer": "Show in Explorer",
     "showInFinder": "Show in Finder",
+    "showInFolder": "Show in folder",
     "retry": "Retry",
     "stopKeeping": "Stop keeping",
     "keep": "Keep",
@@ -230,7 +266,7 @@
         "title": "Transcription",
         "saveLabel": "{action} transcription",
         "macSubtitle": "On this Mac with Apple Speech, while you record. The audio never leaves this Mac.",
-        "windowsSubtitle": "A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead.",
+        "windowsSubtitle": "A downloaded model transcribes on this {device}. A provider key sends the audio to that provider instead.",
         "macKeySubtitle": "Apple Speech transcribes on this Mac while you record, and the audio stays here. A provider key sends the audio to that provider instead.",
         "apple": "On this Mac (Apple Speech)",
         "englishFast": "English, fast (download, about 104 MB)",
@@ -386,7 +422,8 @@
       "title": "Launch at login",
       "approval": "Allow Clipy in System Settings → General → Login Items to finish.",
       "unavailable": "Move Clipy to Applications to use launch at login.",
-      "subtitle": "Keep Clipy ready in the menu bar"
+      "subtitle": "Keep Clipy ready in the menu bar",
+      "subtitleLinux": "Keep Clipy ready in the system tray"
     },
     "showInDock": {
       "title": "Show in Dock",
@@ -521,7 +558,7 @@
         },
         "introWindows": "The recommended English model listens for these words while you talk, and every local transcript spells them exactly as you typed them."
       },
-      "introWindows": "Clipy downloads its recommended open-source model by itself, then transcribes your Local recordings and dictation on this PC, so the audio never leaves it. You can pick another model below. Until a model is ready, or with Clipy (online), Clipy transcribes each Local recording after you stop."
+      "introWindows": "Clipy downloads its recommended open-source model by itself, then transcribes your Local recordings and dictation on this {device}, so the audio never leaves it. You can pick another model below. Until a model is ready, or with Clipy (online), Clipy transcribes each Local recording after you stop."
     },
     "meetings": {
       "title": "Meeting notes",
@@ -733,6 +770,7 @@
       "recording": "Recording locally…",
       "transcribingWindows": "Transcribing through Clipy…",
       "transcribingMac": "Transcribing on this Mac…",
+      "transcribingOnDevice": "Transcribing on this {device}…",
       "selecting": "Picking key moments…",
       "extracting": "Generating AREC…",
       "readyCopied": "AREC ready · path copied",
@@ -815,6 +853,7 @@
     "camera": {
       "permissionBubble": "Camera permission is needed for the webcam bubble. Enable Camera access for Clipy in System Settings.",
       "noCamera": "No camera detected. Connect a camera (or open the MacBook lid) to use the bubble.",
+      "noCameraOnDevice": "No camera detected. Connect a camera to use the bubble.",
       "failedToStart": "Camera failed to start: {error}",
       "settingsUnavailable": "Camera settings unavailable: {error}",
       "permissionList": "Camera permission is needed to use the webcam bubble. Enable Camera access for Clipy in System Settings.",
@@ -1085,6 +1124,7 @@
   "viewer": {
     "notOnMac": "This recording is not on this Mac.",
     "notOnPC": "This recording is not on this PC.",
+    "notOnDevice": "This recording is not on this {device}.",
     "loading": "Opening recording…",
     "recordedFrom": "Recording from {date}",
     "untitled": "Local recording",
@@ -1096,12 +1136,14 @@
     "clicks": "{count, plural, one {# click} other {# clicks}}",
     "onThisMac": "on this Mac",
     "onThisPC": "on this PC",
+    "onThisDevice": "on this {device}",
     "processingFailed": "Processing failed",
     "preparing": "Preparing…",
     "copied": "Copied",
     "copyArecPath": "Copy AREC path",
     "showInFinder": "Show in Finder",
     "showInExplorer": "Show in Explorer",
+    "showInFolder": "Show in folder",
     "autoOff": "Recordings won't open by themselves any more. The AREC path is still copied when one is ready. Turn the window back on in Settings → Preferences.",
     "autoOpened": "Clipy opened this for you because the recording finished.",
     "gotIt": "Got it",
@@ -1195,6 +1237,7 @@
       "exporting": "Exporting…",
       "showInFinder": "Show in Finder",
       "showInExplorer": "Show in Explorer",
+      "showInFolder": "Show in folder",
       "keep": "Keep",
       "stopKeeping": "Stop keeping",
       "keepHint": "Kept recordings never clear by themselves.",
@@ -1251,7 +1294,8 @@
         "title": "Clipboard history",
         "label": "Clipboard history",
         "blurbMac": "Everything you copy, one shortcut away. It stays on this Mac and is never uploaded.",
-        "blurbWindows": "Everything you copy, one shortcut away. It stays on this PC and is never uploaded."
+        "blurbWindows": "Everything you copy, one shortcut away. It stays on this PC and is never uploaded.",
+        "blurbLinux": "Everything you copy, one shortcut away. It stays on this computer and is never uploaded."
       },
       "window_recording": {
         "title": "Record one window",
@@ -1293,7 +1337,8 @@
         "title": "Local AI",
         "label": "Local AI",
         "blurbMac": "Keep a recording on this Mac. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read.",
-        "blurbWindows": "Keep a recording on this PC. The video never leaves it; the audio is transcribed on Clipy's server and deleted there."
+        "blurbWindows": "Keep a recording on this PC. The video never leaves it; the audio is transcribed on Clipy's server and deleted there.",
+        "blurbLinux": "Keep a recording on this computer. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read."
       },
       "agent": {
         "title": "Let your agent record",
@@ -1422,6 +1467,7 @@
       "screen": "Screen recording",
       "accessibility": "Accessibility",
       "media": "Camera and mic",
+      "session": "Screen sharing",
       "transcription": "Transcription",
       "dictation": "Dictation",
       "menuBar": "Menu bar",
@@ -1430,7 +1476,8 @@
     },
     "settingsName": {
       "mac": "System Settings",
-      "windows": "Windows Settings"
+      "windows": "Windows Settings",
+      "linux": "your system settings"
     },
     "sidebar": {
       "label": "Setup steps",
@@ -1508,6 +1555,20 @@
       "allowLabel": "Allow {name}",
       "openSettingsLabel": "Open settings for {name}"
     },
+    "session": {
+      "kind": {
+        "x11": "X11 session",
+        "wayland": "Wayland session",
+        "unknown": "Session not detected"
+      },
+      "title": "Nothing to allow on Linux",
+      "titleWayland": "Your desktop asks before Clipy records",
+      "bodyX11": "You are on an <b>X11</b> session, so Clipy can record the screen, a window or an area you pick without asking for anything. It only captures while you record, and then it also notes your clicks and which kind of key you press (Ctrl, Shift or any other key), never what you type. Outside a recording it only checks the keys its shortcuts use: Ctrl, Shift and Escape for the pointer and pen, and your talk keys if you turn talk on.",
+      "bodyWayland": "You are on a <b>Wayland</b> session. Wayland lets no app read the screen by itself, so when you start a recording your desktop shows its own <b>Share your screen</b> dialog. Pick the screen or window there, and Clipy records it. Your desktop may remember that choice, so later recordings start without asking, until you take it back in your desktop's settings.",
+      "waylandClicks": "Recordings on Wayland may not show your clicks yet. Log in to an X11 session (\"Ubuntu on Xorg\", or \"Plasma (X11)\") to get click markers.",
+      "bodyUnknown": "Clipy could not tell which session this is. On <b>X11</b> it records the screen directly. On <b>Wayland</b> your desktop shows its own <b>Share your screen</b> dialog when a recording starts (it may remember your choice for later ones), and Clipy records what you pick there.",
+      "devices": "The microphone and camera need no permission on Linux. Turn them on in the recorder when you want them."
+    },
     "transcription": {
       "eyebrow": "Optional",
       "title": "Transcription on this Mac",
@@ -1545,6 +1606,7 @@
       "gotIt": "Got it",
       "bodyMac": "Click the Clipy icon at the top of your screen to record. There is no window to keep open. Clipy waits up there until you need it.",
       "bodyWindows": "Click the Clipy icon next to the clock to record. If it is not there, click the <key>^</key> arrow: Windows hides new icons there. Drag Clipy onto the taskbar, or switch it on in Taskbar settings so it always shows.",
+      "bodyLinux": "Click the Clipy icon in the top bar or the system tray, then choose <item>Open Clipy</item> to record. On GNOME, tray icons need the AppIndicator extension, which Ubuntu includes.",
       "shortcut": "Once setup is done, start and stop from anywhere with"
     },
     "done": {
@@ -1563,7 +1625,8 @@
         "screen": "Screen recording",
         "clicks": "Click tracking",
         "camera": "Camera",
-        "microphone": "Microphone"
+        "microphone": "Microphone",
+        "session": "Screen sharing"
       },
       "off": "Off",
       "needsOk": "Needs your OK",
@@ -1595,6 +1658,10 @@
       "trayHint": "Windows tucks new icons behind <key>^</key>. Drag Clipy onto the taskbar to keep it one click away.",
       "trayTime": "9:41 AM",
       "trayDay": "Tuesday",
+      "linuxActivities": "Activities",
+      "linuxTrayHint": "On most Linux desktops a click on a tray icon opens its menu. Choose Open Clipy there.",
+      "shareTitle": "Share your screen",
+      "shareButton": "Share",
       "startRecording": "Start recording",
       "dictation": {
         "before": "Ship the update to",
@@ -1725,6 +1792,7 @@
       "openInBrowser": "Open in browser",
       "showInExplorer": "Show in Explorer",
       "showInFinder": "Show in Finder",
+      "showInFolder": "Show in folder",
       "dismiss": "Dismiss"
     },
     "hints": {
@@ -1762,6 +1830,7 @@
     "reasons": {
       "clipboardFailed": "Clipy could not put this on the clipboard. Copy it here.",
       "noAccessibility": "Turn on Clipy in System Settings, Privacy & Security, Accessibility to paste automatically.",
+      "noAccessibilityLinux": "Clipy cannot paste into this app for you. It is on your clipboard: press Ctrl+V.",
       "notPasted": "Clipy could not paste this. It is on your clipboard.",
       "intoClipy": "Clipy was in front, so this may not have been pasted where you wanted.",
       "appChanged": "You switched apps, so this may not have been pasted where you wanted.",
@@ -1776,14 +1845,14 @@
     "eyebrow": "Transcription",
     "downloadingTitle": "Downloading {model}",
     "downloadingBody": "Clipy's recommended transcription model ({size}). It runs on this Mac, so your audio never leaves it.",
-    "downloadingBodyWindows": "Clipy's recommended transcription model ({size}). It runs on this PC, so your audio never leaves it.",
+    "downloadingBodyWindows": "Clipy's recommended transcription model ({size}). It runs on this {device}, so your audio never leaves it.",
     "percent": "{percent}%",
     "pausedBusy": "Paused while you record. It picks up again afterwards.",
     "pausedNetwork": "Paused until you are back on Wi-Fi.",
     "pausedDisk": "Paused. It needs about {size} free.",
     "retrying": "The download stopped. Clipy tries again in a moment.",
     "finished": "Transcription now uses {model} on this Mac. Change in Settings.",
-    "finishedWindows": "Transcription now uses {model} on this PC. Change in Settings.",
+    "finishedWindows": "Transcription now uses {model} on this {device}. Change in Settings.",
     "cancel": "Cancel",
     "hide": "Hide",
     "dismiss": "Dismiss"

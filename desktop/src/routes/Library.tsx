@@ -16,9 +16,10 @@ import {
   type LocalRecordingDto,
 } from "../lib/bridge";
 import { LOCAL_EDITION } from "../lib/edition";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
 import { followSystemLook } from "../lib/recorderLook";
 import { groupTranscriptLines } from "../lib/transcriptLines";
+import { useRecordingVideoSrc } from "../lib/recordingVideo";
 
 /**
  * The Local library window (`#library`): every local recording on this Mac
@@ -480,6 +481,9 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
   const tLocal = useTranslations("desktop.local");
   const format = useFormatter();
   const { recording, missing } = useRecording(row);
+  // The take's folder can be selected before its MP4 exists (while it is
+  // recording): ask again once the library sees the file, or it changes.
+  const videoSrc = useRecordingVideoSrc(row.videoPath ? recording?.videoPath : null, row.updatedAtMs);
   const status = statusOf(row);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [position, setPosition] = useState(0);
@@ -506,7 +510,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
 
   const heading = row.title ?? t("untitled", { date: format.dateTime(new Date(row.updatedAtMs), { dateStyle: "medium", timeStyle: "short" }) });
   const done = status === "ready" || status === "failed";
-  const revealLabel = isWindows ? t("actions.showInExplorer") : t("actions.showInFinder");
+  const revealLabel = byPlatform({ mac: t("actions.showInFinder"), windows: t("actions.showInExplorer"), linux: t("actions.showInFolder") });
 
   const seek = (ms: number) => {
     const video = videoRef.current;
@@ -661,8 +665,11 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           </div>
         ) : recording ? (
           <video
+            // A take selected while it records loaded the growing file's
+            // length; start the player over once the file is sealed.
+            key={row.sealed ? "sealed" : "live"}
             ref={videoRef}
-            src={convertFileSrc(recording.videoPath)}
+            src={videoSrc}
             controls
             playsInline
             preload="metadata"

@@ -37,7 +37,9 @@
       "micSilent": "No se detecta sonido del micrófono. Revisa tu micrófono o elige otra entrada.",
       "micNotStartedMac": "No se pudo iniciar el micrófono. Revisa el permiso de Micrófono de macOS o elige otra entrada.",
       "micNotStartedWindows": "No se pudo iniciar el micrófono. Revisa Configuración > Privacidad y seguridad > Micrófono o elige otra entrada.",
+      "micNotStartedLinux": "No se pudo iniciar el micrófono. Comprueba que haya un micrófono conectado y que no esté silenciado en la configuración de sonido, o elige otra entrada.",
       "windowsMicStartFailed": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Abre Configuración > Privacidad y seguridad > Micrófono y permite que las aplicaciones de escritorio lo usen, o elige otro micrófono.",
+      "linuxMicStartFailed": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Comprueba que haya un micrófono conectado y que no esté silenciado en la configuración de sonido, o elige otro micrófono.",
       "micPaused": "Micrófono en pausa, {device} se desconectó. Esperando a que vuelva.",
       "micSwitched": "Micrófono cambiado a {device}",
       "recoveryOne": "Una grabación sin terminar sigue guardada en este equipo. Abre Clipy para subirla o descartarla.",
@@ -55,7 +57,11 @@
       "dictateFailed": "Clipy no pudo convertir este dictado en texto, así que no se pegó nada.",
       "dictateInterrupted": "El dictado se detuvo porque empezó una grabación. No se pegó nada.",
       "dictateNeedsModelWindows": "Dictar convierte tus palabras en texto en este PC. Descarga el modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
-      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar."
+      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar.",
+      "talkCopiedWhileRecording": "Copiado. Pulsa Ctrl+V para pegar. Tus palabras no se muestran en pantalla mientras grabas y se guardan en Clipy, en Transcribe.",
+      "talkKeptWhileRecording": "Tus palabras no se muestran en pantalla mientras grabas. Se guardan en Clipy, en Transcribe.",
+      "clipboardClosedWhileRecording": "El historial del portapapeles permanece cerrado mientras grabas, para que lo que copiaste quede fuera de la grabación.",
+      "dictateNeedsModelLinux": "Dictar convierte tus palabras en texto en este equipo. Descarga un modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla."
     },
     "windowTitles": {
       "whatsNew": "Novedades de Clipy",
@@ -107,15 +113,44 @@
       "micStartFailedWindows": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Abre Configuración > Privacidad y seguridad > Micrófono y permite que las apps de escritorio lo usen, o elige otro micrófono.",
       "micSilentWindows": "No se detecta sonido del micrófono. Comprueba que el micrófono no esté silenciado y que tenga permiso en Configuración > Privacidad y seguridad > Micrófono, o elige otra entrada.",
       "micStoppedWindows": "No se detecta sonido del micrófono. Tu micrófono dejó de enviar audio. Comprueba que esté conectado o elige otra entrada.",
+      "micStartFailedLinux": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Comprueba que haya un micrófono conectado y que no esté silenciado en la configuración de sonido, o elige otro micrófono.",
+      "micSilentLinux": "No se detecta sonido del micrófono. Comprueba que el micrófono no esté silenciado en la configuración de sonido, o elige otra entrada.",
       "talkKeyUnsupported": "Usa una sola tecla: Opción, Opción derecha, Control, Fn, Mayúsculas derecha o F1 a F20. Las letras se escribirían mientras las mantienes, y Comando impediría que Control resalte.",
       "dictationMicUnavailable": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y el acceso al Micrófono en Ajustes del Sistema, Privacidad y seguridad.",
       "talkKeyInUse": "Esa tecla ya la usa el otro tipo de grabación (Opción incluye Opción derecha). Elige otra tecla o quítala allí primero.",
       "dictationMicUnavailableWindows": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que el acceso al micrófono esté activado en Configuración de Windows, Privacidad y seguridad, Micrófono.",
-      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H."
+      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H.",
+      "waylandNoPortalLinux": "Clipy graba Wayland a través del portal para compartir pantalla del escritorio, y esta sesión no tiene ninguno. Instala xdg-desktop-portal y el backend de tu escritorio (xdg-desktop-portal-gnome, -kde, -wlr o -hyprland) y vuelve a iniciar sesión, o elige una sesión “X11” o “Xorg” en la pantalla de inicio de sesión.",
+      "x11NoDisplayLinux": "Clipy no pudo conectarse a tu pantalla X11, así que no puede grabar la pantalla. Abre Clipy desde tu sesión de escritorio (DISPLAY debe estar definido) e inténtalo de nuevo.",
+      "waylandPickWindowLinux": "En Wayland, las ventanas se eligen en el cuadro de diálogo del sistema. Elige “Elegir en el cuadro de diálogo del sistema” y luego selecciona la ventana allí.",
+      "waylandNoAreaLinux": "Grabar una parte de la pantalla aún no está disponible en Wayland. Graba una pantalla o una ventana en su lugar.",
+      "displayDisconnectedLinux": "La pantalla que se estaba grabando se desconectó, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "x11ServerGoneLinux": "Clipy perdió la conexión con la pantalla X11, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "screenShareEndedLinux": "Se dejó de compartir la pantalla desde el escritorio, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "cameraEndedLinux": "La cámara dejó de enviar imágenes, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "portalNoPictureLinux": "El portal para compartir pantalla se inició, pero no envió ninguna imagen.",
+      "screenShareCancelledLinux": "Se canceló el uso compartido de la pantalla en el cuadro de diálogo del sistema.",
+      "portalMissingLinux": "Este escritorio Wayland no tiene un portal para compartir pantalla. Instala xdg-desktop-portal y el backend de tu escritorio (xdg-desktop-portal-gnome, -kde, -wlr o -hyprland) y luego cierra sesión y vuelve a iniciarla.",
+      "portalNoWindowLinux": "El portal para compartir pantalla de este escritorio no puede compartir una sola ventana. Graba toda la pantalla en su lugar.",
+      "portalNoScreenLinux": "El portal para compartir pantalla de este escritorio no puede compartir una pantalla.",
+      "sharedSourceGoneLinux": "La pantalla o ventana compartida ya no está disponible (se cerró, se desconectó o se dejó de compartir desde el escritorio).",
+      "x11DisplayUnsetLinux": "Esta es una sesión X11, pero DISPLAY no está definido, así que no hay ninguna pantalla que grabar. Abre Clipy desde tu sesión de escritorio, no desde una terminal o un servicio.",
+      "noGraphicalSessionLinux": "No se encontró ninguna sesión gráfica (no están definidos ni WAYLAND_DISPLAY ni DISPLAY). Abre Clipy desde dentro de tu sesión de escritorio.",
+      "cameraPermissionLinux": "Clipy no puede abrir la cámara. Asegúrate de que tu usuario pueda usar dispositivos de video (en la mayoría de los sistemas, el grupo “video”) e inténtalo de nuevo.",
+      "cameraBusyLinux": "Otra app está usando la cámara. Ciérrala en esa app e inténtalo de nuevo.",
+      "talkKeyUnsupportedLinux": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla Super es para los atajos de tu escritorio.",
+      "dictationMicUnavailableLinux": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que no esté silenciado en la configuración de sonido."
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "Elegir en el cuadro de diálogo del sistema"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "Iniciar o detener una grabación"
     }
   },
   "app": {
     "loading": "Cargando Clipy…",
+    "computer": "computadora",
     "localEditionMismatch": {
       "title": "Esta compilación de Clipy Local no coincide",
       "body": "La ventana se compiló para Clipy Local, pero la aplicación que la ejecuta es {binary}. Vuelve a compilar con pnpm tauri:build (o pnpm tauri:dev) para que ambas partes sean de la misma edición.",
@@ -548,6 +583,7 @@
     "camera": {
       "permissionBubble": "La burbuja de cámara necesita permiso de cámara. Activa el acceso a la Cámara para Clipy en Ajustes del Sistema.",
       "noCamera": "No se detectó ninguna cámara. Conecta una cámara (o abre la tapa del MacBook) para usar la burbuja.",
+      "noCameraOnDevice": "No se detectó ninguna cámara. Conecta una cámara para usar la burbuja.",
       "failedToStart": "La cámara no pudo iniciar: {error}",
       "settingsUnavailable": "Ajustes de cámara no disponibles: {error}",
       "permissionList": "Se necesita permiso de cámara para usar la burbuja de cámara. Activa el acceso a la Cámara para Clipy en Ajustes del Sistema.",

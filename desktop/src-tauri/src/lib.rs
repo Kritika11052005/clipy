@@ -67,6 +67,16 @@ mod types;
 // `windows-capture`; system audio loopback runs through cpal's WASAPI
 // backend. Mic capture is already cross-platform via cpal.
 mod capture;
+// X11 display and window discovery for Clipy Local on Linux (#727).
+#[cfg(target_os = "linux")]
+mod linux_x11;
+// `.arec` files the Linux file manager hands over in argv (#727).
+#[cfg(target_os = "linux")]
+mod launch_args;
+// Loopback HTTP for the library and viewer players: WebKitGTK cannot play
+// `asset://` URLs (#727).
+#[cfg(target_os = "linux")]
+mod local_media;
 // Windows only (the tests run everywhere): when hiding an overlay from
 // capture would draw it as a black box instead.
 #[cfg(any(target_os = "windows", test))]
@@ -115,12 +125,12 @@ mod dictation;
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;
 // Which model is the default (by hardware on the Mac, by language on
-// Windows) and which others Settings lists; pure, std only.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+// Windows and Linux) and which others Settings lists; pure, std only.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod transcription_choice;
 // When the default model downloads by itself (macOS only; Windows uses its
 // install and remove rules); pure, std only.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod model_auto_download;
 // Parakeet on the Neural Engine (FluidAudio), the recommended model: a dylib
 // opened at runtime on macOS 14+ when the build includes it.
@@ -149,6 +159,124 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_store::StoreExt;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+/// The record hotkey: start the source picker when idle, stop a running take.
+/// Shared by the global-shortcut plugin and, on Wayland, the GlobalShortcuts
+/// portal (`spawn_wayland_portal_hotkey`).
+fn toggle_recording_from_hotkey(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let rec = app.state::<recording::RecordingController>();
+        let phase = rec.dto().phase;
+        match phase {
+            crate::types::RecordingPhase::Idle => {
+                if !edition::can_start_recording(&app) {
+                    tray::show_main(&app);
+                    return;
+                }
+                tray::request_source_picker(&app).await;
+            }
+            crate::types::RecordingPhase::Recording | crate::types::RecordingPhase::Paused => {
+                if let Err(err) = rec.stop(&app).await {
+                    tracing::warn!("hotkey stop failed: {err:#}");
+                }
+            }
+            // Other phases (countdown / stopping / uploading) — ignore
+            // the toggle; user shouldn't be able to interrupt those
+            // mid-flight via a global hotkey.
+            _ => {}
+        }
+    });
+}
+
+/// On Wayland the global-shortcut plugin (X11 key grabs) sees only XWayland
+/// windows, so the record hotkey is bound through the desktop's
+/// GlobalShortcuts portal instead, where there is one (GNOME 48+, KDE).
+/// Elsewhere the tray menu's record entry is the way in. The portal may ask
+/// the user to confirm, and the user may pick another key in the desktop's
+/// settings; either way presses arrive here. Runs on its own thread for the
+/// app's lifetime, holding the binding, and binds again with the new key when
+/// Settings changes the hotkey (`rebind_wayland_portal_hotkey`).
+#[cfg(target_os = "linux")]
+fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
+    use crate::capture::linux_global_shortcuts::{
+        global_shortcuts_available, PortalShortcut, ShortcutEvent,
+    };
+    use std::sync::mpsc::RecvTimeoutError;
+    if crate::capture::linux::backend() != crate::capture::linux::Backend::Wayland {
+        return;
+    }
+    let (rebind_tx, rebind_rx) = std::sync::mpsc::channel::<String>();
+    *WAYLAND_PORTAL_REBIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rebind_tx);
+    let spawned = std::thread::Builder::new()
+        .name("clipy-portal-hotkey".into())
+        .spawn(move || {
+            if !global_shortcuts_available() {
+                tracing::info!("no GlobalShortcuts portal: record from the tray menu");
+                return;
+            }
+            let mut accelerator = accelerator;
+            loop {
+                // What the desktop's shortcut dialog and settings show for it.
+                let description = crate::i18n::t("shortcuts.toggleRecordingLinux");
+                let bound = PortalShortcut::bind("toggle-recording", &description, &accelerator);
+                // Until the binding ends or Settings picks another key.
+                let next = match bound {
+                    Ok((binding, events)) => loop {
+                        match events.recv_timeout(std::time::Duration::from_millis(250)) {
+                            Ok(ShortcutEvent::Activated) => {
+                                toggle_recording_from_hotkey(app.clone())
+                            }
+                            Ok(ShortcutEvent::Deactivated) | Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => {
+                                tracing::warn!("portal hotkey session ended");
+                                drop(binding);
+                                break rebind_rx.recv().ok();
+                            }
+                        }
+                        let newest = rebind_rx.try_iter().last();
+                        if newest.as_ref().is_some_and(|key| *key != accelerator) {
+                            // Close this session before opening the next.
+                            drop(binding);
+                            break newest;
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!("portal hotkey not bound: {err}");
+                        rebind_rx.recv().ok()
+                    }
+                };
+                match next {
+                    Some(key) => accelerator = key,
+                    None => return,
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("portal hotkey thread: {err}");
+    }
+}
+
+/// Where Settings sends a new record hotkey for the Wayland portal binding;
+/// `None` off Wayland.
+#[cfg(target_os = "linux")]
+static WAYLAND_PORTAL_REBIND: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> =
+    std::sync::Mutex::new(None);
+
+/// Binds the Wayland portal hotkey again with `accelerator`, after Settings
+/// changed it. The desktop may keep a key the user chose in its own settings;
+/// the new key is only its suggestion, as at the first bind.
+#[cfg(target_os = "linux")]
+pub(crate) fn rebind_wayland_portal_hotkey(accelerator: &str) {
+    if let Some(tx) = WAYLAND_PORTAL_REBIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(accelerator.to_owned());
+    }
+}
+
 /// Describe a missing native operation in the error returned to the webview.
 fn unsupported_on_this_platform(operation: &str) -> String {
     let platform = if cfg!(target_os = "linux") {
@@ -157,6 +285,42 @@ fn unsupported_on_this_platform(operation: &str) -> String {
         std::env::consts::OS
     };
     format!("{operation} is not supported on {platform} yet.")
+}
+
+/// The desktop session for the Linux setup step: "x11", "wayland" or
+/// "unknown". Wayland changes what setup says (the desktop asks to share the
+/// screen on every take), not what it requires.
+#[tauri::command]
+fn get_desktop_session() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        desktop_session_kind(&linux_x11::session_type())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "unknown"
+    }
+}
+
+/// `XDG_SESSION_TYPE` as setup names it; "tty", "mir" and unset are unknown.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_session_kind(session_type: &str) -> &'static str {
+    match session_type {
+        "x11" => "x11",
+        "wayland" => "wayland",
+        _ => "unknown",
+    }
+}
+
+/// Whether this Linux build must register `clipy-local://` itself. A deb or
+/// rpm install declares the scheme in its packaged `.desktop` entry, so
+/// writing a second handler into `~/.local/share/applications` on every launch
+/// would only add a duplicate. An AppImage, or a binary run from a build
+/// folder, has no installed entry, and registering at runtime is the only way
+/// its links open.
+#[cfg(any(target_os = "linux", test))]
+fn linux_registers_scheme_at_runtime(appimage: bool, executable: &std::path::Path) -> bool {
+    appimage || !(executable.starts_with("/usr/") || executable.starts_with("/opt/"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -186,6 +350,17 @@ pub fn run() {
         // instead of starting a duplicate that holds an empty pending map.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             tracing::info!("second instance args: {:?}", args);
+            // Linux: a file opened from the file manager while Clipy runs
+            // arrives here too (`Exec=clipy-local %U`). Open its viewer
+            // instead of the popover.
+            #[cfg(target_os = "linux")]
+            if launch_args::open_recordings(
+                app,
+                args.get(1..).unwrap_or_default(),
+                std::path::Path::new(&_cwd),
+            ) {
+                return;
+            }
             // On Windows/Linux a clipy:// URL arrives as an argv entry. The
             // single-instance "deep-link" feature already hands those args to
             // the deep-link plugin, which fires the `on_open_url` handler
@@ -249,35 +424,15 @@ pub fn run() {
                         return;
                     }
                     if recorder_actions::handle(app, shortcut) { return; }
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let rec = app.state::<recording::RecordingController>();
-                        let phase = rec.dto().phase;
-                        match phase {
-                            crate::types::RecordingPhase::Idle => {
-                                if !edition::can_start_recording(&app) {
-                                    tray::show_main(&app);
-                                    return;
-                                }
-                                tray::request_source_picker(&app).await;
-                            }
-                            crate::types::RecordingPhase::Recording
-                            | crate::types::RecordingPhase::Paused => {
-                                if let Err(err) = rec.stop(&app).await {
-                                    tracing::warn!("hotkey stop failed: {err:#}");
-                                }
-                            }
-                            // Other phases (countdown / stopping / uploading) — ignore
-                            // the toggle; user shouldn't be able to interrupt those
-                            // mid-flight via a global hotkey.
-                            _ => {}
-                        }
-                    });
+                    toggle_recording_from_hotkey(app.clone());
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
             commands::ping,
+            get_desktop_session,
+            #[cfg(target_os = "linux")]
+            local_media::local_media_url,
             edition::get_edition,
             annotation::get_annotation_color,
             annotation::set_annotation_color,
@@ -313,11 +468,11 @@ pub fn run() {
             dictation_history::copy_dictation,
             dictation_history::delete_dictation,
             dictation_history::clear_dictation_history,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::get_paste_fallback,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::copy_paste_fallback,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::close_paste_fallback,
             #[cfg(target_os = "macos")]
             learned_toast::get_learned_toast,
@@ -585,6 +740,8 @@ pub fn run() {
             if let Err(err) = app.global_shortcut().register(toggle_shortcut) {
                 tracing::warn!("failed to register global hotkey (may be in use): {err:#}");
             }
+            #[cfg(target_os = "linux")]
+            spawn_wayland_portal_hotkey(app.handle().clone(), saved_hotkey.clone());
 
             clipboard_history::init(app.handle());
             dictation_history::init(app.handle());
@@ -601,8 +758,17 @@ pub fn run() {
             // a full install (LaunchServices doesn't auto-scan the temp bundle).
             // On Windows / Linux: this is the only registration mechanism.
             // Non-fatal — log and continue if registration fails.
-            if let Err(e) = app.deep_link().register(edition::DEEP_LINK_SCHEME) {
-                tracing::warn!("deep link registration failed (non-fatal): {e:#}");
+            #[cfg(target_os = "linux")]
+            let register_scheme = linux_registers_scheme_at_runtime(
+                app.env().appimage.is_some(),
+                &std::env::current_exe().unwrap_or_default(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let register_scheme = true;
+            if register_scheme {
+                if let Err(e) = app.deep_link().register(edition::DEEP_LINK_SCHEME) {
+                    tracing::warn!("deep link registration failed (non-fatal): {e:#}");
+                }
             }
 
             let handle = app.handle().clone();
@@ -623,6 +789,28 @@ pub fn run() {
                     });
                 }
             });
+
+            // Linux: the deep-link plugin reads a first launch's argv while
+            // it initialises, before the handler above exists, so a
+            // `clipy-local://` link that started Clipy would be dropped. It
+            // keeps the link as the "current" one; dispatch it now. A
+            // double-clicked `.arec` that started Clipy is in argv as well.
+            #[cfg(target_os = "linux")]
+            {
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        let handle = app.handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = edition::dispatch_deep_link(&handle, &url).await {
+                                tracing::error!("launch deep link failed: {err:#}");
+                            }
+                        });
+                    }
+                }
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let cwd = std::env::current_dir().unwrap_or_default();
+                launch_args::open_recordings(app.handle(), &args, &cwd);
+            }
 
             // Menu-bar app: main window is hidden on first launch. Show it
             // via the tray "Open Clipy" item (or left-click the tray icon).
@@ -844,4 +1032,38 @@ fn set_recording_controls_visible(app: &tauri::AppHandle, visible: bool) -> anyh
     window.set_always_on_top(true)?;
     window.show()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn setup_names_x11_and_wayland_and_nothing_else() {
+        assert_eq!(desktop_session_kind("x11"), "x11");
+        assert_eq!(desktop_session_kind("wayland"), "wayland");
+        assert_eq!(desktop_session_kind("tty"), "unknown");
+        assert_eq!(desktop_session_kind(""), "unknown");
+    }
+
+    #[test]
+    fn only_unpackaged_linux_builds_register_the_scheme_themselves() {
+        use std::path::Path;
+        // deb and rpm installs carry x-scheme-handler in their .desktop entry.
+        let packaged = [
+            (false, "/usr/bin/clipy-local"),
+            (false, "/opt/clipy/clipy-local"),
+        ];
+        for (appimage, exe) in packaged {
+            assert!(!linux_registers_scheme_at_runtime(appimage, Path::new(exe)));
+        }
+        // An AppImage mounts under /tmp; a dev build runs from target/.
+        let unpackaged = [
+            (true, "/tmp/.mount_x/usr/bin/clipy-local"),
+            (false, "/home/me/clipy/target/debug/clipy-local"),
+        ];
+        for (appimage, exe) in unpackaged {
+            assert!(linux_registers_scheme_at_runtime(appimage, Path::new(exe)));
+        }
+    }
 }
