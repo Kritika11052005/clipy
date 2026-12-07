@@ -626,6 +626,7 @@ pub fn run() {
             commands::handle_deep_link_url,
         ])
         .setup(|app| {
+            edition::init_deep_link_scheme(&app.config().identifier);
             let cfg = app.state::<config::Config>().inner().clone();
             let pending_path = app
                 .path()
@@ -783,7 +784,7 @@ pub fn run() {
             #[cfg(not(target_os = "linux"))]
             let register_scheme = true;
             if register_scheme {
-                if let Err(e) = app.deep_link().register(edition::DEEP_LINK_SCHEME) {
+                if let Err(e) = app.deep_link().register(edition::deep_link_scheme()) {
                     tracing::warn!("deep link registration failed (non-fatal): {e:#}");
                 }
             }

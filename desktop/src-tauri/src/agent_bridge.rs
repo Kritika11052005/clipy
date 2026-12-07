@@ -328,11 +328,23 @@ struct BridgeDiscovery<'a> {
 /// edition) on macOS, `~/.local/share/Clipy Local` on Linux: the sibling of
 /// the app data dir. Derived from `data_dir`'s parent
 /// rather than `$HOME` so it tracks whatever base Tauri resolved (and stays
-/// correct under a redirected HOME in tests).
+/// correct under a redirected HOME in tests). A local build (Clipy Dev,
+/// `online.clipy.desktop.dev`) writes `Clipy Dev` instead, so it never takes
+/// the CLI away from the installed app; point `CLIPY_BRIDGE_FILE` at it to
+/// drive the dev build.
 fn discovery_dir_path(data_dir: &Path) -> PathBuf {
+    let dev = data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".dev"));
+    let name = if dev {
+        format!("{DISCOVERY_DIR_NAME} Dev")
+    } else {
+        DISCOVERY_DIR_NAME.to_string()
+    };
     data_dir
         .parent()
-        .map(|base| base.join(DISCOVERY_DIR_NAME))
+        .map(|base| base.join(name))
         .unwrap_or_else(|| data_dir.to_path_buf())
 }
 
@@ -1213,6 +1225,16 @@ mod tests {
             Path::new("/Users/me/Library/Application Support").join(expected)
         );
         assert_eq!(EDITION, if crate::edition::CLOUD { "cloud" } else { "local" });
+    }
+
+    #[test]
+    fn a_dev_build_never_writes_the_installed_apps_discovery_file() {
+        let base = Path::new("/Users/me/Library/Application Support");
+        let expected = if crate::edition::CLOUD { "Clipy Dev" } else { "Clipy Local Dev" };
+        assert_eq!(
+            discovery_dir_path(&base.join("online.clipy.desktop.dev")),
+            base.join(expected)
+        );
     }
 
     #[test]
