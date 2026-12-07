@@ -640,6 +640,21 @@ pub fn run() {
                 pending_path,
                 session_path,
             ));
+            // Windows draws an undecorated window's native shadow as a hard
+            // 1px frame with its own (aliased) corner clip, around the
+            // rounded card the popover and share window already draw in
+            // CSS. The card reads as pixelated next to it (feedback on
+            // 1.1.85). macOS keeps the native shadow, which follows the
+            // window's alpha mask. Same rule as the notes and clipboard
+            // windows; the config keeps `shadow: true` for macOS.
+            #[cfg(target_os = "windows")]
+            for label in ["main", "share"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    if let Err(error) = window.set_shadow(false) {
+                        tracing::warn!("could not turn off the {label} window shadow: {error}");
+                    }
+                }
+            }
             // The camera hover pill is shown and hidden from the native
             // pointer position, not from webview hover events.
             webcam_controls::ensure_running(app.handle());
