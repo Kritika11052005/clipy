@@ -237,6 +237,11 @@ pub(crate) const AGENT_TAKE: &str = "agent-take";
 /// Present when the talk key started the take. Like an agent's take, the
 /// path is handed over by the paste, not the clipboard copy or the viewer.
 pub(crate) const TALK_TAKE: &str = "talk-take";
+/// A talk take's complete live words, cleaned and spelled like a final
+/// transcript, written when the live pass finished cleanly and before a
+/// downloaded model re-transcribes. The paste may use them instead of
+/// waiting for the model; removed once the final transcript is written.
+const TALK_LIVE_WORDS: &str = "talk-live-words.json";
 /// Keeps a note apart from recognized speech in the transcript.
 const NARRATION_PREFIX: &str = "Narration: ";
 /// A note's transcript segment runs until the next note, at most this long.
@@ -1357,6 +1362,7 @@ fn process<R: Runtime>(
         tracing::info!(segments = corrected, "transcription dictionary corrected spellings");
     }
     write_json(&transcript_path, &transcript)?;
+    let _ = std::fs::remove_file(dir.join(TALK_LIVE_WORDS));
     let metadata: Value = serde_json::from_slice(&std::fs::read(dir.join("metadata.json"))?)?;
     let duration = metadata["duration_ms"]
         .as_u64()
@@ -1515,6 +1521,9 @@ fn transcribe_on_device<R: Runtime>(
                     );
                 }
                 transcript.through_ms = duration_ms.max(result.fed_ms);
+                if is_talk_take(dir) {
+                    save_talk_live_words(dir, transcript);
+                }
                 return write_json(transcript_path, transcript);
             }
             transcript.gaps.extend(result.gaps);
@@ -1534,6 +1543,44 @@ fn transcribe_on_device<R: Runtime>(
         }
     }
     transcribe_from_file(app, dir, cancel, video, transcript, transcript_path)
+}
+
+/// Saves a talk take's complete live words for the paste, through the same
+/// cleanup and spelling pass as the final transcript. Best effort: without
+/// the file the paste waits for the final words.
+#[cfg(target_os = "macos")]
+fn save_talk_live_words(dir: &Path, transcript: &Transcript) {
+    let mut segments = transcript.segments.clone();
+    let language = transcript.language.clone().or_else(apple_speech_locale);
+    let narration = |text: &str| text.starts_with(NARRATION_PREFIX);
+    crate::transcript_cleanup::clean_segments(&mut segments, language.as_deref(), narration);
+    crate::transcription_dictionary::correct_segments(dir, &mut segments, narration);
+    if let Err(err) = write_json(&dir.join(TALK_LIVE_WORDS), &segments) {
+        tracing::warn!("talk take live words could not be saved: {err:#}");
+    }
+}
+
+/// Whether new recordings are transcribed by a provider or by Clipy
+/// transcription rather than an engine on this computer. A Show take skips
+/// prewarming the local model then.
+pub(crate) fn recordings_transcribed_elsewhere<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        own_key::provider_chosen(app)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// A talk take's complete live words (`TALK_LIVE_WORDS`), or `None` when
+/// there are none: no clean live pass, nothing heard, or the final
+/// transcript has replaced them.
+pub(crate) fn talk_live_words(dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(dir.join(TALK_LIVE_WORDS)).ok()?;
+    segments_words(&serde_json::from_slice::<Vec<Value>>(&bytes).ok()?)
 }
 
 /// The locale Apple Speech transcribes in on this Mac (`en_US`), or `None`

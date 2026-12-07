@@ -9,30 +9,35 @@ import {
   type TranscriptionKind,
 } from "../../edition-local/settings-api";
 import { TRANSCRIPTION_PROVIDERS, transcriptionProvider } from "../../edition-local/transcriptionProviders";
+import { getClipyTranscription, setClipyTranscription } from "../../lib/bridge";
 import { hasAppleSpeech } from "../../lib/platform";
 import { InlineSelect, SettingRow } from "./ui";
 
-type Choice = TranscriptionKind | "off";
+type Choice = TranscriptionKind | "off" | "clipy";
 
 const FIELD = "w-full rounded-xl bg-row px-3 py-2 text-[14px] text-ink-text placeholder:text-ink-muted";
 const BUTTON =
   "rounded-lg bg-row px-2.5 py-1 text-[12px] font-medium text-ink-text hover:bg-row-hover disabled:opacity-50";
 
-/** The stored choice: a provider, or off when the built-in engine runs. */
-function choiceOf(settings: LocalSettingsDto["transcription"]): Choice {
-  return transcriptionProvider(settings.kind) ? settings.kind : "off";
+/** The stored choice: a provider (it wins in Rust too), Clipy, or off when the built-in engine runs. */
+function choiceOf(settings: LocalSettingsDto["transcription"], clipyOn: boolean): Choice {
+  if (transcriptionProvider(settings.kind)) return settings.kind;
+  return clipyOn ? "clipy" : "off";
 }
 
 /**
- * Settings, Transcription, "Your own key": recordings saved on this computer
- * are transcribed by a provider with the user's key (OpenRouter, OpenAI, ...)
- * instead of the speech model above. Dictation keeps the speech model. The
- * choice and the key live in the local settings (`get_local_settings`,
- * `save_local_settings`; the key in an owner-only file, never shown again).
+ * Settings, Transcription, "Transcribe recordings with": recordings saved on
+ * this computer are transcribed by Clipy transcription (beta, Deepgram on
+ * Clipy's key, Mac and Windows) or by a provider with the user's key
+ * (OpenRouter, OpenAI, ...) instead of the speech model above. Dictation
+ * keeps the speech model. A provider and its key live in the local settings
+ * (`get_local_settings`, `save_local_settings`; the key in an owner-only
+ * file, never shown again); Clipy is its own flag (`set_clipy_transcription`).
  */
 export function OwnKeyTranscription() {
   const t = useTranslations("desktop.settings.ownKey");
   const [stored, setStored] = useState<LocalSettingsDto["transcription"] | null>(null);
+  const [clipy, setClipy] = useState({ supported: false, on: false });
   const [choice, setChoice] = useState<Choice>("off");
   const [keyDraft, setKeyDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
@@ -41,10 +46,11 @@ export function OwnKeyTranscription() {
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   const load = useCallback(() => {
-    getLocalSettings()
-      .then((settings) => {
+    Promise.all([getLocalSettings(), getClipyTranscription().catch(() => ({ supported: false, on: false }))])
+      .then(([settings, clipyState]) => {
         setStored(settings.transcription);
-        setChoice(choiceOf(settings.transcription));
+        setClipy(clipyState);
+        setChoice(choiceOf(settings.transcription, clipyState.on));
         setModel(settings.transcription.model ?? "");
       })
       .catch((err) => setMessage({ tone: "error", text: String(err) }));
@@ -55,10 +61,11 @@ export function OwnKeyTranscription() {
 
   if (!stored) return null;
 
-  const provider = choice === "off" ? null : transcriptionProvider(choice);
-  const hasKey = stored.hasApiKey && choiceOf(stored) === choice;
+  const storedChoice = choiceOf(stored, clipy.on);
+  const provider = choice === "off" || choice === "clipy" ? null : transcriptionProvider(choice);
+  const hasKey = stored.hasApiKey && storedChoice === choice;
   const dirty =
-    choice !== choiceOf(stored) ||
+    choice !== storedChoice ||
     (provider !== null && (keyDraft.trim() !== "" || replacing || model.trim() !== (stored.model ?? "")));
 
   const save = async () => {
@@ -70,23 +77,30 @@ export function OwnKeyTranscription() {
         ? { action: "clear" }
         : { action: "keep" };
     try {
+      // A provider is saved before Clipy is turned off, and Clipy turned on
+      // only after the provider is cleared: a provider wins over Clipy.
       const next = await saveLocalSettings({
         transcription: provider
           ? { kind: provider.kind, localModel: null, model: model.trim() || null, apiKey }
-          : // Off: the built-in engine. These are only the local settings'
-            // own defaults; the speech model above is what runs.
+          : // Off or Clipy: no provider. These are only the local settings'
+            // own defaults; the speech model above (or Clipy) is what runs.
             !hasAppleSpeech
             ? { kind: "local", localModel: "english-fast", model: null, apiKey: { action: "keep" } }
             : { kind: "apple", localModel: null, model: null, apiKey: { action: "keep" } },
       });
+      const clipyNext =
+        clipy.supported && clipy.on !== (choice === "clipy") ? await setClipyTranscription(choice === "clipy") : clipy;
+      setClipy(clipyNext);
       setStored(next.transcription);
-      setChoice(choiceOf(next.transcription));
+      setChoice(choiceOf(next.transcription, clipyNext.on));
       setModel(next.transcription.model ?? "");
       setKeyDraft("");
       setReplacing(false);
       setMessage({ tone: "ok", text: t("saved") });
     } catch (err) {
       setMessage({ tone: "error", text: String(err) });
+      // One of the two saves may have landed: show what is stored now.
+      load();
     } finally {
       setSaving(false);
     }
@@ -95,7 +109,13 @@ export function OwnKeyTranscription() {
   return (
     <SettingRow
       title={t("title")}
-      subtitle={provider ? t("onSubtitle", { provider: provider.name, host: provider.host }) : t("offSubtitle")}
+      subtitle={
+        provider
+          ? t("onSubtitle", { provider: provider.name, host: provider.host })
+          : choice === "clipy"
+            ? t("clipySubtitle")
+            : t("offSubtitle")
+      }
       trailing={
         <InlineSelect<Choice>
           ariaLabel={t("title")}
@@ -105,12 +125,13 @@ export function OwnKeyTranscription() {
             setKeyDraft("");
             setReplacing(false);
             setMessage(null);
-            if (next !== choiceOf(stored)) setModel("");
+            if (next !== storedChoice) setModel("");
             else setModel(stored.model ?? "");
           }}
           items={[
             { value: "off" as Choice, label: t("off") },
-            ...TRANSCRIPTION_PROVIDERS.map((p) => ({ value: p.kind as Choice, label: p.name })),
+            ...(clipy.supported ? [{ value: "clipy" as Choice, label: t("clipy") }] : []),
+            ...TRANSCRIPTION_PROVIDERS.map((p) => ({ value: p.kind as Choice, label: t("providerItem", { provider: p.name }) })),
           ]}
         />
       }

@@ -193,7 +193,6 @@
     "signInToRecord": "サインインしてローカルに録画",
     "totalOnDevice": "この {device} に {size} · 保持しない録画は {days} 日後に削除",
     "totalOnDeviceNever": "この {device} に {size} · 自動では削除されません",
-    "windowsAudio": "音声は Clipy のサーバーで文字起こしされ、その後サーバーから削除されます。動画はこの PC に残ります。",
     "hidePrevious": "以前の録画を非表示",
     "previous": "以前の録画（{count}）",
     "fullApp": {
@@ -318,7 +317,6 @@
     "localEditionInfo": "ローカル録画とその AREC コンテキストは、この {device} の Clipy フォルダーに保存され、保持しない場合は {days} 日後に削除されます。",
     "localEditionInfoNever": "ローカル録画とその AREC コンテキストは、この {device} の Clipy フォルダーに保存され、自動では削除されません。",
     "localInfoNever": "ローカル録画とその AREC コンテキストは、この {device} の Clipy フォルダーに保存され、自動では削除されません。クラウド録画は、アップロードが終わるまでだけローカルにコピーを残します。",
-    "localInfoWindows": "Local AI は音声を Clipy のサーバーで文字起こしし、その後サーバーから削除します。動画はこの PC から出ません。",
     "retention": {
       "title": "ローカル録画の保存期間",
       "subtitle": "保持しない古い録画はゴミ箱に移動します。",
@@ -897,8 +895,7 @@
       "local_ai": {
         "title": "Local AI",
         "label": "Local AI",
-        "blurbMac": "録画をこの Mac に残します。録画はローカルにとどまり、Clipy が文字起こしとエージェントが読める AREC を作成します。",
-        "blurbWindows": "録画をこの PC に残します。動画が外に出ることはありません。音声は Clipy のサーバーで文字起こしされ、その後削除されます。"
+        "blurbMac": "録画をこの Mac に残します。録画はローカルにとどまり、Clipy が文字起こしとエージェントが読める AREC を作成します。"
       },
       "agent": {
         "title": "エージェントに録画させる",

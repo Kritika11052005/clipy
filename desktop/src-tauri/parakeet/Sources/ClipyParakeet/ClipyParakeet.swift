@@ -155,9 +155,10 @@ private func applyReplacements(
     return out
 }
 
-/// Unloaded this long after the last transcription, so a menu-bar app does
-/// not keep ~0.5 GB of Core ML models resident between takes.
-private let idleUnloadSeconds: UInt64 = 120
+/// Unloaded this long after the last transcription or prewarm, so a
+/// menu-bar app does not keep ~0.5 GB of Core ML models resident when idle,
+/// while takes a few minutes apart still find the model loaded.
+private let idleUnloadSeconds: UInt64 = 300
 
 private func modelVersion(for code: Int32) -> AsrModelVersion? {
     switch code {
@@ -367,45 +368,81 @@ private actor EngineCache {
     private var spotter: CtcModels?
     private var session: VocabularyBoostingSession?
     private var sessionKey = ""
+    /// Loads in flight, shared: an actor is re-entrant at every `await`, so
+    /// without these a transcription arriving during a prewarm would start a
+    /// second load of the same files.
+    private var loading: (version: AsrModelVersion, task: Task<AsrManager, Error>)?
+    private var building: (key: String, task: Task<VocabularyBoostingSession, Error>)?
+    /// Bumped by every unload. A load that finishes after an unload is
+    /// returned to its caller but not kept, so Remove model or the idle
+    /// unload is never undone by a load that was already running.
+    private var epoch = 0
 
     /// A boosting session for `terms`, reused while the dictionary (`key`)
     /// stays the same. Call only when `boostFilesPresent()`.
     func boostingSession(terms: [CustomVocabularyTerm], key: String) async throws -> VocabularyBoostingSession {
         generation += 1
         if let session, sessionKey == key { return session }
-        let models: CtcModels
-        if let spotter {
-            models = spotter
-        } else {
-            models = try await CtcModels.load(
-                from: CtcModels.defaultCacheDirectory(for: boostVariant), variant: boostVariant)
-            spotter = models
+        if let building, building.key == key { return try await building.task.value }
+        let startedEpoch = epoch
+        let loadedSpotter = spotter
+        let task = Task { () throws -> (CtcModels, VocabularyBoostingSession) in
+            let models: CtcModels
+            if let loadedSpotter {
+                models = loadedSpotter
+            } else {
+                models = try await CtcModels.load(
+                    from: CtcModels.defaultCacheDirectory(for: boostVariant), variant: boostVariant)
+            }
+            let made = try await VocabularyBoostingSession(
+                vocabulary: CustomVocabularyContext(terms: terms),
+                ctcModels: models,
+                thresholds: .init(cbw: 0, minSimilarity: 0.7)
+            )
+            return (models, made)
         }
-        let made = try await VocabularyBoostingSession(
-            vocabulary: CustomVocabularyContext(terms: terms),
-            ctcModels: models,
-            thresholds: .init(cbw: 0, minSimilarity: 0.7)
-        )
-        session = made
-        sessionKey = key
+        building = (key, Task { try await task.value.1 })
+        defer { if building?.key == key { building = nil } }
+        let (models, made) = try await task.value
+        if epoch == startedEpoch {
+            spotter = models
+            session = made
+            sessionKey = key
+        }
         return made
     }
 
     func loadedManager(for version: AsrModelVersion) async throws -> AsrManager {
         generation += 1
         if let current, loadedVersion == version { return current }
-        await current?.cleanup()
-        current = nil
-        loadedVersion = nil
+        if let loading, loading.version == version { return try await loading.task.value }
         let directory = AsrModels.defaultCacheDirectory(for: version)
         guard AsrModels.modelsExist(at: directory, version: version) else {
             throw Failure(message: "The Parakeet model is not downloaded. Download it in Settings → Transcription.")
         }
-        let models = try await AsrModels.load(from: directory, version: version)
-        let loaded = AsrManager(config: .default)
-        try await loaded.loadModels(models)
-        current = loaded
-        loadedVersion = version
+        // Everything below is registered before the first `await`, so a
+        // call that arrives meanwhile shares this load instead of starting
+        // its own.
+        let previous = current
+        current = nil
+        loadedVersion = nil
+        let startedEpoch = epoch
+        let task = Task { () throws -> AsrManager in
+            await previous?.cleanup()
+            let models = try await AsrModels.load(from: directory, version: version)
+            let loaded = AsrManager(config: .default)
+            try await loaded.loadModels(models)
+            return loaded
+        }
+        loading = (version, task)
+        defer { if loading?.version == version { loading = nil } }
+        let loaded = try await task.value
+        // Kept only when nothing unloaded or replaced it meanwhile; otherwise
+        // it serves this call and is released with it.
+        if epoch == startedEpoch, current == nil {
+            current = loaded
+            loadedVersion = version
+        }
         return loaded
     }
 
@@ -420,6 +457,9 @@ private actor EngineCache {
     /// Drops everything loaded, before Remove deletes the files.
     func unloadNow() async {
         generation += 1
+        epoch += 1
+        loading = nil
+        building = nil
         session = nil
         sessionKey = ""
         spotter = nil
@@ -430,6 +470,7 @@ private actor EngineCache {
 
     private func unload(ifStill scheduled: Int) async {
         guard scheduled == generation else { return }
+        epoch += 1
         session = nil
         sessionKey = ""
         spotter = nil
@@ -550,6 +591,26 @@ public func clipy_pk_unload() {
     let callbacks = Callbacks(context: nil, progress: nil, cancelled: nil)
     let _: Result<Void, Error> = runBlocking(callbacks) { _ in
         await EngineCache.shared.unloadNow()
+    }
+}
+
+/// Starts loading model `code` and, for a model that boosts the dictionary,
+/// the keyword spotter and the boosting session for `termsJson`, then
+/// returns without waiting. A transcription that starts meanwhile shares
+/// those loads. Optional for Rust: an older library without it still works.
+@_cdecl("clipy_pk_prewarm")
+public func clipy_pk_prewarm(_ code: Int32, _ termsJson: UnsafePointer<CChar>?) {
+    guard let version = modelVersion(for: code) else { return }
+    // Copied before returning to the caller.
+    let boost: (terms: [CustomVocabularyTerm], key: String) =
+        boostsDictionary(code) ? boostTerms(termsJson) : (terms: [], key: "")
+    Task.detached(priority: .userInitiated) {
+        if (try? await EngineCache.shared.loadedManager(for: version)) != nil,
+           !boost.terms.isEmpty, boostFilesPresent()
+        {
+            _ = try? await EngineCache.shared.boostingSession(terms: boost.terms, key: boost.key)
+        }
+        await EngineCache.shared.scheduleUnload()
     }
 }
 

@@ -95,8 +95,65 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 pub(crate) fn request_json_retrying(
     provider: &str,
     cancel: &CancelToken,
-    mut build: impl FnMut() -> Result<RequestBuilder>,
+    build: impl FnMut() -> Result<RequestBuilder>,
 ) -> Result<serde_json::Value> {
+    let res = send_retrying(provider, cancel, build)?;
+    read_json(provider, res, cancel, MAX_RESPONSE_BYTES)
+}
+
+/// `request_json_retrying` for Clipy's hosted transcription. Clipy's error
+/// answers are `{err_code, err_msg}` written by Clipy for the user (sign in,
+/// rate limits, monthly minutes), never transcript text, so the message is
+/// read and shown. Anything else about the answer stays unread.
+pub(crate) fn request_json_retrying_clipy(
+    cancel: &CancelToken,
+    build: impl FnMut() -> Result<RequestBuilder>,
+) -> Result<serde_json::Value> {
+    const PROVIDER: &str = "Clipy";
+    let res = send_retrying(PROVIDER, cancel, build)?;
+    let status = res.status().as_u16();
+    if res.status().is_success() {
+        return read_json(PROVIDER, res, cancel, MAX_RESPONSE_BYTES);
+    }
+    let message = clipy_error_message(res);
+    cancel.check()?;
+    Err(ProviderError::new(
+        PROVIDER,
+        None,
+        Some(&clipy_error_detail(status, message.as_deref())),
+    )
+    .into())
+}
+
+/// Clipy's `err_msg` from an error answer: at most 4 KB read, one line, at
+/// most 300 characters.
+fn clipy_error_message(res: Response) -> Option<String> {
+    let mut body = Vec::new();
+    res.take(4 * 1024).read_to_end(&mut body).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let message = value["err_msg"].as_str()?;
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message: String = message.chars().take(300).collect();
+    (!message.is_empty()).then_some(message)
+}
+
+/// What a Clipy error answer tells the user.
+pub(crate) fn clipy_error_detail(status: u16, message: Option<&str>) -> String {
+    match (status, message) {
+        // Clipy's own 401 text is written for API callers.
+        (401, _) => "your Clipy sign-in has expired. Sign in to Clipy again".to_string(),
+        (_, Some(message)) => message.trim_end_matches('.').to_string(),
+        (429, None) => "too many requests, try again in a few minutes".to_string(),
+        (status, None) => format!("Clipy answered HTTP {status}"),
+    }
+}
+
+/// Send `build`'s request, once more after a 429 or 503 (see `request_json_retrying`).
+fn send_retrying(
+    provider: &str,
+    cancel: &CancelToken,
+    mut build: impl FnMut() -> Result<RequestBuilder>,
+) -> Result<Response> {
     let mut res = send_cancellable(provider, build()?, cancel)?;
     if matches!(res.status().as_u16(), 429 | 503) {
         let wait = retry_after(
@@ -109,7 +166,7 @@ pub(crate) fn request_json_retrying(
         sleep(wait, cancel)?;
         res = send_cancellable(provider, build()?, cancel)?;
     }
-    read_json(provider, res, cancel, MAX_RESPONSE_BYTES)
+    Ok(res)
 }
 
 /// How long a `Retry-After` header asks to wait (`retryAfterMs` in http.ts).

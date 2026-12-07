@@ -71,6 +71,13 @@ pub enum ProviderConfig {
         model: Option<String>,
         base_url: Option<String>,
     },
+    /// Clipy's hosted transcription (Deepgram on Clipy's key), for someone
+    /// signed in to Clipy: `token` is their Clipy token, `base_url` Clipy's
+    /// API base. Clipy picks the model.
+    Clipy {
+        token: String,
+        base_url: String,
+    },
 }
 
 impl ProviderConfig {
@@ -102,6 +109,7 @@ impl ProviderConfig {
             ProviderConfig::AssemblyAi { .. } => "assemblyai",
             ProviderConfig::ElevenLabs { .. } => "elevenlabs",
             ProviderConfig::Gemini { .. } => "gemini",
+            ProviderConfig::Clipy { .. } => "clipy",
         }
     }
 }
@@ -183,6 +191,9 @@ pub fn transcribe_with_provider(
             model,
             base_url,
         } => gemini::transcribe(&input, api_key, model.as_deref(), base_url.as_deref(), None),
+        ProviderConfig::Clipy { token, base_url } => {
+            deepgram::transcribe_clipy(&input, token, base_url)
+        }
     }
 }
 

@@ -193,7 +193,6 @@
     "signInToRecord": "Entre para gravar localmente",
     "totalOnDevice": "{size} neste {device} · apagadas após {days} dias, a menos que sejam mantidas",
     "totalOnDeviceNever": "{size} neste {device} · nunca são apagadas automaticamente",
-    "windowsAudio": "O áudio é transcrito no servidor do Clipy e apagado de lá em seguida. O vídeo fica neste PC.",
     "hidePrevious": "Ocultar gravações anteriores",
     "previous": "Gravações anteriores ({count})",
     "fullApp": {
@@ -318,7 +317,6 @@
     "localEditionInfo": "As gravações locais e o contexto AREC ficam na pasta do Clipy neste {device} e são apagados após {days} dias, a menos que você opte por mantê-los.",
     "localEditionInfoNever": "As gravações locais e o contexto AREC delas ficam na pasta do Clipy neste {device} e nunca são apagados automaticamente.",
     "localInfoNever": "As gravações locais e o contexto AREC delas ficam na pasta do Clipy neste {device} e nunca são apagados automaticamente. As gravações na nuvem mantêm uma cópia local só até o envio terminar.",
-    "localInfoWindows": "O Local AI transcreve o áudio no servidor do Clipy e o apaga de lá em seguida; o vídeo nunca sai deste PC.",
     "retention": {
       "title": "Manter gravações locais por",
       "subtitle": "As mais antigas vão para a Lixeira, a menos que sejam mantidas.",
@@ -897,8 +895,7 @@
       "local_ai": {
         "title": "Local AI",
         "label": "Local AI",
-        "blurbMac": "Mantenha uma gravação neste Mac. Sua gravação fica local, e o Clipy escreve a transcrição e um AREC que seu agente consegue ler.",
-        "blurbWindows": "Mantenha uma gravação neste PC. O vídeo nunca sai dele; o áudio é transcrito no servidor do Clipy e apagado de lá."
+        "blurbMac": "Mantenha uma gravação neste Mac. Sua gravação fica local, e o Clipy escreve a transcrição e um AREC que seu agente consegue ler."
       },
       "agent": {
         "title": "Deixe seu agente gravar",

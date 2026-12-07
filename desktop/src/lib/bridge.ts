@@ -1786,6 +1786,21 @@ export function setTranscriptCleanup(removeFillers: boolean): Promise<Transcript
   return invoke<TranscriptCleanupDto>("set_transcript_cleanup", { removeFillers });
 }
 
+export interface ClipyTranscriptionDto {
+  /** Official app on Mac and Windows. */
+  supported: boolean;
+  /** Recordings saved on this computer are transcribed by Clipy (beta). */
+  on: boolean;
+}
+
+export function getClipyTranscription(): Promise<ClipyTranscriptionDto> {
+  return invoke<ClipyTranscriptionDto>("get_clipy_transcription");
+}
+
+export function setClipyTranscription(on: boolean): Promise<ClipyTranscriptionDto> {
+  return invoke<ClipyTranscriptionDto>("set_clipy_transcription", { on });
+}
+
 export function downloadTranscriptionModel(model: string): Promise<void> {
   return invoke<void>("download_transcription_model", { model });
 }

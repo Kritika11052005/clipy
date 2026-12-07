@@ -1024,3 +1024,89 @@ fn cancel_while_waiting_for_a_slow_provider_returns_at_once() {
     assert!(matches!(e, SttError::Cancelled));
     assert!(started.elapsed() < Duration::from_millis(1500));
 }
+
+#[test]
+fn clipy_posts_wav_with_the_clipy_token_and_reads_the_deepgram_answer() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({ "results": {
+                "channels": [{ "detected_language": "en" }],
+                "utterances": [{ "start": 0.2, "end": 1.4, "transcript": "Hello from Clipy." }]
+            }}),
+        )
+    });
+    let config = ProviderConfig::Clipy {
+        token: KEY.into(),
+        base_url: format!("{}/", server.base()),
+    };
+    let t = transcribe_with_provider(&audio(2.0, &[]), &config, &CancelToken::new()).unwrap();
+    assert_eq!(t.segments[0].text, "Hello from Clipy.");
+    assert_eq!(t.engine, "Clipy:deepgram");
+    assert_eq!(t.language.as_deref(), Some("en"));
+    let r = &server.requests()[0];
+    // Clipy chooses the model, so none is sent.
+    assert!(
+        r.url.starts_with("/api/stt/v1/listen?smart_format=true&punctuate=true&utterances=true&detect_language=true"),
+        "{}",
+        r.url
+    );
+    assert_eq!(
+        r.header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert_eq!(r.header("content-type"), Some("audio/wav"));
+    assert_eq!(&r.body[..4], b"RIFF");
+    assert!(!format!("{config:?}").contains(KEY));
+}
+
+#[test]
+fn clipy_errors_show_clipys_message() {
+    let reply = Arc::new(std::sync::Mutex::new((200u16, json!({}))));
+    let current = reply.clone();
+    let server = TestServer::start(move |_| {
+        let (status, body) = current.lock().unwrap().clone();
+        Reply::json(status, body).with_header("retry-after", "0")
+    });
+    let run = |status: u16, body: serde_json::Value| {
+        *reply.lock().unwrap() = (status, body);
+        transcribe_with_provider(
+            &audio(1.0, &[]),
+            &ProviderConfig::Clipy {
+                token: KEY.into(),
+                base_url: server.base(),
+            },
+            &CancelToken::new(),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert_eq!(
+        run(
+            402,
+            json!({ "err_code": "CLIPY_QUOTA_EXCEEDED", "err_msg": "You have used this month's minutes." })
+        ),
+        "Clipy transcription failed: You have used this month's minutes"
+    );
+    assert_eq!(
+        run(
+            401,
+            json!({ "err_code": "INVALID_AUTH", "err_msg": "Sign in to Clipy and send your Clipy token." })
+        ),
+        "Clipy transcription failed: your Clipy sign-in has expired. Sign in to Clipy again"
+    );
+    assert_eq!(
+        run(500, json!({ "secret": "BODY" })),
+        "Clipy transcription failed: Clipy answered HTTP 500"
+    );
+    // A rate limit is sent again once, then its message is shown.
+    let before = server.requests().len();
+    assert_eq!(
+        run(
+            429,
+            json!({ "err_msg": "Too many transcription requests. Try again shortly." })
+        ),
+        "Clipy transcription failed: Too many transcription requests. Try again shortly"
+    );
+    assert_eq!(server.requests().len(), before + 2);
+}

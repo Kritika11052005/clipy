@@ -193,7 +193,6 @@
     "signInToRecord": "登录后即可本地录制",
     "totalOnDevice": "这台 {device} 上共 {size} · 未保留的内容 {days} 天后清除",
     "totalOnDeviceNever": "这台 {device} 上共 {size} · 不会自动清除",
-    "windowsAudio": "音频会在 Clipy 服务器上转写，随后从服务器删除。视频保留在这台电脑上。",
     "hidePrevious": "隐藏以前的录制",
     "previous": "以前的录制（{count}）",
     "fullApp": {
@@ -318,7 +317,6 @@
     "localEditionInfo": "本地录制及其 AREC 上下文保存在这台 {device} 的 Clipy 文件夹中。除非选择保留，否则会在 {days} 天后删除。",
     "localEditionInfoNever": "本地录制及其 AREC 上下文保存在这台 {device} 的 Clipy 文件夹中，不会自动清除。",
     "localInfoNever": "本地录制及其 AREC 上下文保存在这台 {device} 的 Clipy 文件夹中，不会自动清除。云端录制只在上传完成前保留本地副本。",
-    "localInfoWindows": "Local AI 会在 Clipy 服务器上转写音频，随后从服务器删除；视频始终不会离开这台电脑。",
     "retention": {
       "title": "本地录制保留时间",
       "subtitle": "超过期限且未保留的录制会移到废纸篓。",
@@ -897,8 +895,7 @@
       "local_ai": {
         "title": "Local AI",
         "label": "Local AI",
-        "blurbMac": "把录制保存在这台 Mac 上。录制内容留在本地，Clipy 会写出转写和一份你的智能体能读取的 AREC。",
-        "blurbWindows": "把录制保存在这台电脑上。视频从不离开它；音频会在 Clipy 服务器上转写，随后从服务器删除。"
+        "blurbMac": "把录制保存在这台 Mac 上。录制内容留在本地，Clipy 会写出转写和一份你的智能体能读取的 AREC。"
       },
       "agent": {
         "title": "让你的智能体录制",

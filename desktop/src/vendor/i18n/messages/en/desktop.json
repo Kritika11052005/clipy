@@ -206,7 +206,7 @@
     "signInToRecord": "Sign in to record locally",
     "totalOnDevice": "{size} on this {device} · clears after {days} days unless kept",
     "totalOnDeviceNever": "{size} on this {device} · never cleared automatically",
-    "windowsAudio": "Audio is transcribed on Clipy's server and deleted there afterwards. Video stays on this PC.",
+    "windowsAudio": "Video stays on this PC. Audio is sent to Clipy to be transcribed, unless you transcribe with a speech model on this PC.",
     "hidePrevious": "Hide previous recordings",
     "previous": "Previous recordings ({count})",
     "filter": {
@@ -444,7 +444,7 @@
     "localEditionInfo": "Local recordings and their AREC context stay in Clipy's folder on this {device} and clear after {days} days unless kept.",
     "localEditionInfoNever": "Local recordings and their AREC context stay in Clipy's folder on this {device} and are never cleared automatically.",
     "localInfoNever": "Local recordings and their AREC context stay in Clipy's folder on this {device} and are never cleared automatically. Cloud recordings keep a local copy only until the upload completes.",
-    "localInfoWindows": "Local AI transcribes the audio on Clipy's server and deletes it there afterwards; the video never leaves this PC.",
+    "localInfoWindows": "Local AI keeps the video on this PC. The audio is sent to Clipy to be transcribed, unless you choose a speech model in Settings, Transcription.",
     "retention": {
       "title": "Keep local recordings for",
       "subtitle": "Older recordings move to the Trash unless kept.",
@@ -488,7 +488,7 @@
     },
     "transcription": {
       "title": "Transcription",
-      "intro": "Local recordings are transcribed on this Mac. Clipy downloads its recommended open-source model by itself, and you can pick another model or Apple's built-in speech recognition instead. Your audio never leaves this Mac either way.",
+      "intro": "Local recordings are transcribed on this Mac. Clipy downloads its recommended open-source model by itself, and you can pick another model or Apple's built-in speech recognition instead. With either one your audio never leaves this Mac. Clipy transcription and your own key, below, send the audio out to be transcribed.",
       "recommended": "Recommended",
       "inUse": "In use",
       "otherModels": "Other models",
@@ -506,7 +506,7 @@
         "appleHint": "Transcribes live while you record.",
         "modelHint": "Transcribes each recording right after you stop.",
         "builtInWindows": "Clipy (online)",
-        "builtInWindowsHint": "Clipy transcribes each recording after you stop, then deletes the audio."
+        "builtInWindowsHint": "Clipy transcribes each recording after you stop."
       },
       "model": {
         "size": "{size} download",
@@ -562,7 +562,7 @@
         },
         "introWindows": "The recommended English model listens for these words while you talk, and every local transcript spells them exactly as you typed them."
       },
-      "introWindows": "Clipy downloads its recommended open-source model by itself, then transcribes your Local recordings and dictation on this {device}, so the audio never leaves it. You can pick another model below. Until a model is ready, or with Clipy (online), Clipy transcribes each Local recording after you stop."
+      "introWindows": "Clipy transcribes your Local recordings after you stop: the audio is sent to Clipy, which transcribes it with Deepgram. To keep recordings on this {device}, pick a speech model below and choose Speech model under \"Transcribe recordings with\". Dictation always runs on this {device}, with the open-source model Clipy downloads by itself."
     },
     "meetings": {
       "title": "Meeting notes",
@@ -584,10 +584,13 @@
       "systemAudio": "Turn on system audio for the recording, so the call is captured."
     },
     "ownKey": {
-      "title": "Your own key",
-      "off": "Off",
-      "offSubtitle": "Recordings use the speech model above. Choose a provider to transcribe them with your own key instead.",
+      "title": "Transcribe recordings with",
+      "off": "Speech model",
+      "clipy": "Clipy transcription (beta)",
+      "offSubtitle": "Recordings use the speech model above. You can choose Clipy transcription, or a provider with your own key, instead.",
       "onSubtitle": "Recordings saved on this computer are transcribed by {provider} with your key: their audio goes to {host}. Dictation keeps the speech model above.",
+      "clipySubtitle": "Beta. Recordings saved on this computer are transcribed by Clipy, which uses Deepgram: their audio goes to Clipy and Deepgram. You need to be signed in. Dictation keeps the speech model above.",
+      "providerItem": "{provider}, your key",
       "keyLabel": "{provider} API key",
       "keySaved": "{provider} key saved",
       "replaceKey": "Replace",
@@ -1341,7 +1344,7 @@
         "title": "Local AI",
         "label": "Local AI",
         "blurbMac": "Keep a recording on this Mac. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read.",
-        "blurbWindows": "Keep a recording on this PC. The video never leaves it; the audio is transcribed on Clipy's server and deleted there.",
+        "blurbWindows": "Keep a recording on this PC. The video never leaves it; Clipy transcribes the audio with Deepgram.",
         "blurbLinux": "Keep a recording on this computer. Your recording stays local, and Clipy writes the transcript and an AREC your agent can read."
       },
       "agent": {

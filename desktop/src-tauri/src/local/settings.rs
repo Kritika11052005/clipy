@@ -130,6 +130,14 @@ pub fn save_local_settings(
     Ok(to_dto(&next, &next_keys))
 }
 
+/// Whether the official app offers Clipy transcription here.
+
+/// Whether Clipy transcription is chosen for recordings. A stored choice
+/// always wins. Unset, it is off on the Mac; on Windows it is on unless the
+/// user picked a speech model themselves (a model the automatic download
+/// selected does not count), since Windows recordings were transcribed by
+/// Clipy before on-device models existed. Dictate keeps its model either way.
+
 #[tauri::command]
 pub fn local_model_status() -> Vec<LocalModelStatusDto> {
     LocalModelId::ALL

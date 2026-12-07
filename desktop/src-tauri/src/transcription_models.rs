@@ -255,6 +255,10 @@ pub fn delete_transcription_model(
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use imp::{chosen_model, prewarm, transcribe, ChosenModel};
+/// Read by the official app's Clipy transcription default only.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[allow(unused_imports)]
+pub(crate) use imp::model_chosen_by_user;
 
 /// Windows and Linux have no Neural Engine, so no FluidAudio model exists
 /// there. An enum with no values keeps the shared code below free of `cfg`s:
@@ -312,6 +316,9 @@ mod no_ane {
         _: &AtomicBool,
         _: &[T],
     ) -> Result<Transcript, String> {
+        match model {}
+    }
+    pub(crate) fn prewarm<T>(model: AneModel, _: &[T]) {
         match model {}
     }
     pub(crate) fn download(
@@ -586,6 +593,13 @@ mod imp {
         stored_engine(app).filter(|model| model.installed())
     }
 
+    /// Whether the model in use is one the user picked, rather than one the
+    /// automatic download selected by itself.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn model_chosen_by_user<R: Runtime>(app: &AppHandle<R>) -> bool {
+        chosen_model(app).is_some() && !load_record(app).auto_selected
+    }
+
     pub(super) fn settings(app: &AppHandle) -> TranscriptionSettingsDto {
         // The engine transcripts are written with right now: a chosen model
         // that is no longer installed reads as Apple Speech, as in
@@ -637,23 +651,34 @@ mod imp {
         Ok(())
     }
 
-    /// Starts loading `model` so the transcription that follows (a dictation
-    /// being spoken now) skips the load. Returns at once. The Neural Engine
-    /// models keep themselves loaded.
+    /// Starts loading `model` so the transcription that follows (a take
+    /// being spoken now) skips the load. Returns at once. A Neural Engine
+    /// model unloads after a few idle minutes, so this also loads it, its
+    /// keyword spotter and the boosting session for the saved dictionary.
     pub(crate) fn prewarm(model: ChosenModel, words: &[String]) {
         match model {
             ChosenModel::Sherpa(model) => stt::prewarm_local(model, None, words),
             #[allow(unreachable_patterns)]
-            ChosenModel::Ane(_) => {}
+            ChosenModel::Ane(model) => ane::prewarm(model, &ane_boost_terms()),
         }
+    }
+
+    /// Boosting terms for Parakeet on the Neural Engine: the saved
+    /// dictionary only. The boosting session is rebuilt whenever its terms
+    /// change, so a take's names from the screen would rebuild it on almost
+    /// every take, and that rebuild held some pastes for over ten seconds.
+    /// Screen names still reach every transcript through the spelling pass.
+    fn ane_boost_terms() -> Vec<crate::transcription_dictionary::rules::BoostTerm> {
+        crate::transcription_dictionary::boost_terms(
+            &crate::transcription_dictionary::saved_prompt_words(),
+        )
     }
 
     /// Transcribes 16 kHz mono samples with `model`. Blocking; call it from
     /// the processing thread. `words` are the take's dictionary words
     /// (`transcription_dictionary::prompt_words`): `english-words` gets them
-    /// as hotwords, Parakeet English on the Neural Engine as vocabulary
-    /// boosting terms (with the saved "sounds like" spellings as aliases,
-    /// `transcription_dictionary::boost_terms`), the others ignore them, and
+    /// as hotwords, the others ignore them (Parakeet English on the Neural
+    /// Engine boosts the saved dictionary instead, `ane_boost_terms`), and
     /// every model's transcript still gets the spelling pass afterwards.
     /// When the engine was given the words, a word it repeats three or more
     /// times in a row is collapsed to one first (boosting can write a listed
@@ -676,7 +701,7 @@ mod imp {
             }
             // The Swift side polls `cancel` itself.
             ChosenModel::Ane(model) => {
-                let terms = crate::transcription_dictionary::boost_terms(words);
+                let terms = ane_boost_terms();
                 let boosted = if model.boosts_dictionary() && ane::boost_installed() {
                     terms.iter().map(|term| term.text.clone()).collect()
                 } else {

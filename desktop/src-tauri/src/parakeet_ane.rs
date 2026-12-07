@@ -152,6 +152,7 @@ type TranscribeFn = unsafe extern "C" fn(
 type FreeFn = unsafe extern "C" fn(*mut c_char);
 type UnloadFn = unsafe extern "C" fn();
 type SupportsFn = unsafe extern "C" fn(i32) -> i32;
+type PrewarmFn = unsafe extern "C" fn(i32, *const c_char);
 
 struct Library {
     installed: InstalledFn,
@@ -166,6 +167,10 @@ struct Library {
     /// Optional (added with Parakeet Ultra): whether the library knows a
     /// model code. Without it only v2 and v3 are offered.
     supports: Option<SupportsFn>,
+    /// Optional (added for instant Show pastes): starts loading a model, its
+    /// spotter and the boosting session without waiting. Without it the
+    /// first transcription after an idle unload loads them itself.
+    prewarm: Option<PrewarmFn>,
 }
 
 // SAFETY: Category 8 — FFI contract. The fields are plain function pointers
@@ -269,6 +274,8 @@ fn load() -> Option<Library> {
                 .map(|pointer| std::mem::transmute::<*mut c_void, UnloadFn>(pointer)),
             supports: symbol(c"clipy_pk_supports")
                 .map(|pointer| std::mem::transmute::<*mut c_void, SupportsFn>(pointer)),
+            prewarm: symbol(c"clipy_pk_prewarm")
+                .map(|pointer| std::mem::transmute::<*mut c_void, PrewarmFn>(pointer)),
         })
     }
 }
@@ -452,6 +459,27 @@ pub(crate) fn terms_json(terms: &[BoostTerm]) -> String {
         .map(|term| serde_json::json!({ "text": term.text, "aliases": term.aliases }))
         .collect();
     serde_json::Value::Array(terms).to_string()
+}
+
+/// Starts loading `model` (and, for a model that boosts, the spotter and the
+/// boosting session for `terms`) so the transcription after a take skips the
+/// load. Returns at once; does nothing when the model is not installed or
+/// the library predates prewarming.
+pub(crate) fn prewarm(model: AneModel, terms: &[BoostTerm]) {
+    let Some(library) = library() else { return };
+    let Some(prewarm) = library.prewarm else { return };
+    if !installed(model) {
+        return;
+    }
+    let terms = if model.boosts_dictionary() {
+        terms_json(terms)
+    } else {
+        "[]".to_string()
+    };
+    let Ok(terms) = CString::new(terms) else { return };
+    // SAFETY: Category 8 — FFI contract. `terms` outlives the call and the
+    // Swift side copies it before returning.
+    unsafe { prewarm(model.code(), terms.as_ptr()) };
 }
 
 /// Transcribes 16 kHz mono samples. Blocking; `cancel` is polled about every

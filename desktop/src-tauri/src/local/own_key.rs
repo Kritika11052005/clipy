@@ -14,6 +14,14 @@
 //!
 //! Clipy Local on Windows runs providers through `edition::transcribe`, which
 //! predates this module; everything else comes here.
+//!
+//! The official app also runs Clipy transcription (beta) here: Clipy's hosted
+//! service, which transcribes with Deepgram on Clipy's key, reached with the
+//! signed-in Clipy token. It is a choice in Settings, Transcription on the
+//! Mac and Windows, and Windows' default until the user picks a speech
+//! model. Same rules as a provider: the
+//! recipient is recorded before any audio leaves, a failure fails the take
+//! with Retry, nothing falls back, and Dictate keeps its engine.
 
 use clipy_local_edition::disclosure::Recipient;
 use clipy_local_edition::settings::{stt_config, transcription_plan, TranscriptionPlan};
@@ -28,6 +36,10 @@ pub(crate) enum OwnKey {
     /// A provider is chosen but cannot run (no key). The take ends with a gap
     /// that says so, and Retry transcribes again once it is fixed.
     Unusable(String),
+    /// Clipy transcription is chosen and nobody is signed in: a gap that
+    /// says to sign in, then Retry.
+    #[allow(dead_code)]
+    SignedOut,
     /// A provider is chosen and has its key.
     Ready {
         config: clipy_local_stt::ProviderConfig,
@@ -50,27 +62,107 @@ pub(crate) fn chosen<R: Runtime>(app: &AppHandle<R>) -> OwnKey {
                 Err(message) => OwnKey::Unusable(message),
             }
         }
-        _ => OwnKey::Off,
+        _ => clipy_choice(app).unwrap_or(OwnKey::Off),
     }
 }
 
-/// Whether a provider is chosen for recordings (with or without its key).
-/// Cheap: one settings read. The Mac uses it to skip Apple Speech.
+/// Whether a provider, or Clipy transcription, is chosen for recordings
+/// (usable or not). Cheap: settings reads. The Mac uses it to skip Apple
+/// Speech.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn provider_chosen<R: Runtime>(app: &AppHandle<R>) -> bool {
     matches!(
         transcription_plan(&load_settings(app)),
         TranscriptionPlan::Provider { .. }
-    )
+    ) || clipy_chosen(app)
+}
+
+/// The recipient name of Clipy transcription.
+const CLIPY: &str = "Clipy";
+
+/// Whether `recipient` is Clipy transcription rather than a provider with
+/// the user's key.
+pub(crate) fn is_clipy(recipient: &Recipient) -> bool {
+    recipient.name == CLIPY
+}
+
+/// Clipy transcription for recordings: chosen in Settings (Mac, Windows),
+/// and Windows' default until the user picks a speech model
+/// (`settings::clipy_transcription_on`).
+
+fn clipy_chosen<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    false
+}
+
+fn clipy_choice<R: Runtime>(_app: &AppHandle<R>) -> Option<OwnKey> {
+    None
+}
+
+/// Clipy at the host of its API base, e.g. `https://clipy.online` gives
+/// `clipy.online`.
+#[allow(dead_code)]
+fn clipy_recipient(base_url: &str) -> Recipient {
+    let host = base_url
+        .split_once("://")
+        .map_or(base_url, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host = if host.is_empty() {
+        "clipy.online"
+    } else {
+        host
+    };
+    Recipient {
+        name: CLIPY.into(),
+        host: host.into(),
+    }
+}
+
+/// The AREC's sentence on where a take's audio was sent for transcription.
+#[allow(dead_code)]
+pub(crate) fn sent_statement(recipient: &Recipient) -> String {
+    if is_clipy(recipient) {
+        format!(
+            "The audio was sent to Clipy ({}), which transcribed it with Deepgram.",
+            recipient.host
+        )
+    } else {
+        format!(
+            "The audio was sent to {} ({}) with your own key for transcription.",
+            recipient.name, recipient.host
+        )
+    }
 }
 
 /// The status line while a take waits for its provider.
 pub(crate) fn waiting_message(recipient: &Recipient) -> String {
+    if is_clipy(recipient) {
+        return "Waiting for the recording to finish, then transcribing through Clipy".into();
+    }
     format!(
         "Waiting for the recording to finish, then transcribing with {} using your key",
         recipient.name
     )
 }
+
+/// The status line while the audio is with its provider.
+fn sending_message(recipient: &Recipient) -> String {
+    if is_clipy(recipient) {
+        return "Transcribing through Clipy".into();
+    }
+    format!(
+        "Transcribing with {} ({}) using your key",
+        recipient.name, recipient.host
+    )
+}
+
+/// Clipy's upload limit is 100 MB, about 54 minutes of the WAV sent. Longer
+/// takes get a gap rather than a request Clipy would refuse.
+const CLIPY_MAX_MS: u64 = 50 * 60 * 1000;
+
+/// The gap for a take Clipy transcription was chosen for while signed out.
+const SIGNED_OUT_GAP: &str = "0 ms: Sign in to Clipy to use Clipy transcription. No transcript was made; the recorded audio is unchanged. Sign in, then Retry.";
 
 /// Wait for the seal, then transcribe `video` with the chosen provider.
 /// `before_send` runs once, before any audio leaves, and must record the
@@ -129,6 +221,7 @@ pub(crate) fn transcribe<R: Runtime>(
         OwnKey::Unusable(message) => {
             return finish(transcript, &gaps::missing_key_gap(&message), duration_ms);
         }
+        OwnKey::SignedOut => return finish(transcript, SIGNED_OUT_GAP, duration_ms),
         OwnKey::Ready { config, recipient } => (config, recipient),
     };
 
@@ -146,18 +239,17 @@ pub(crate) fn transcribe<R: Runtime>(
     }
     let pcm_ms = pcm.len() as u64 * 1000 / u64::from(media::AUDIO_SAMPLE_RATE);
     let through_ms = if duration_ms > 0 { duration_ms } else { pcm_ms };
+    if is_clipy(&recipient) && pcm_ms > CLIPY_MAX_MS {
+        let gap = format!(
+            "0 ms: Recording is longer than {} minutes, so no transcript was requested from Clipy; the recorded audio is unchanged. To transcribe it, choose Speech model in Settings, Transcription, then Retry.",
+            CLIPY_MAX_MS / 60_000
+        );
+        return finish(transcript, &gap, through_ms);
+    }
 
     // Recorded before any audio leaves the computer.
     before_send(&recipient)?;
-    status(
-        app,
-        dir,
-        "transcribing",
-        &format!(
-            "Transcribing with {} ({}) using your key",
-            recipient.name, recipient.host
-        ),
-    )?;
+    status(app, dir, "transcribing", &sending_message(&recipient))?;
 
     // The providers poll a CancelToken; the job is cancelled through an
     // AtomicBool. A watcher on a scoped thread joins the two.
@@ -208,5 +300,40 @@ pub(crate) fn transcribe<R: Runtime>(
             "{}. Your recording remains on this {DEVICE}; Retry to transcribe again.",
             error.to_string().trim_end_matches('.')
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipy_is_named_at_its_api_host() {
+        let clipy = clipy_recipient("https://clipy.online");
+        assert!(is_clipy(&clipy));
+        assert_eq!(clipy.host, "clipy.online");
+        let local = clipy_recipient("http://localhost:3000/");
+        assert_eq!(local.host, "localhost:3000");
+        assert_eq!(
+            sent_statement(&clipy),
+            "The audio was sent to Clipy (clipy.online), which transcribed it with Deepgram."
+        );
+        assert_eq!(
+            waiting_message(&clipy),
+            "Waiting for the recording to finish, then transcribing through Clipy"
+        );
+        let provider = Recipient {
+            name: "OpenRouter".into(),
+            host: "openrouter.ai".into(),
+        };
+        assert!(!is_clipy(&provider));
+        assert_eq!(
+            sent_statement(&provider),
+            "The audio was sent to OpenRouter (openrouter.ai) with your own key for transcription."
+        );
+        assert!(SIGNED_OUT_GAP.ends_with(clipy_local_edition::transcript::RETRY_HINT));
+        for line in [SIGNED_OUT_GAP, &sent_statement(&clipy)] {
+            assert!(!line.contains('\u{2014}'), "{line}");
+        }
     }
 }
