@@ -1267,6 +1267,7 @@ fn process<R: Runtime>(
     } else {
         Transcript::default()
     };
+    restart_if_retryable(&mut transcript);
     // A provider with the user's own key replaces the built-in engine for
     // recordings (`own_key`). Clipy Local on Windows and Linux runs it inside
     // `edition::transcribe` instead.
@@ -2906,9 +2907,22 @@ fn scan_local_recordings(
     Ok(rows)
 }
 
-/// Clipy Local on Windows and Linux: the transcript ended on a gap the user
-/// can fix in Settings ("..., then Retry."), so the take should offer Retry.
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+/// A transcript that ended on a gap the user can fix in Settings (a missing
+/// key, signed out, a take too long for Clipy transcription: "..., then
+/// Retry.") starts over on Retry, whichever engine runs now. Without this a
+/// built-in engine resumed from the end of that gap and wrote nothing.
+fn restart_if_retryable(transcript: &mut Transcript) {
+    #[cfg(feature = "local")]
+    if clipy_local_edition::transcript::needs_retry(&transcript.gaps) {
+        *transcript = Transcript::default();
+    }
+    #[cfg(not(feature = "local"))]
+    let _ = transcript;
+}
+
+/// The transcript ended on a gap the user can fix in Settings ("..., then
+/// Retry."), so the take should offer Retry. Both editions, every platform.
+#[cfg(feature = "local")]
 fn transcript_needs_retry(dir: &Path) -> bool {
     std::fs::read(dir.join("transcript.json"))
         .ok()
@@ -2916,7 +2930,7 @@ fn transcript_needs_retry(dir: &Path) -> bool {
         .is_some_and(|t| clipy_local_edition::transcript::needs_retry(&t.gaps))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(feature = "local"))]
 fn transcript_needs_retry(_dir: &Path) -> bool {
     false
 }
@@ -3138,6 +3152,42 @@ fn open_recording_directory(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gap_transcript(gap: &str) -> Transcript {
+        Transcript {
+            through_ms: 60_000,
+            segments: Vec::new(),
+            gaps: vec![gap.to_string()],
+            language: None,
+        }
+    }
+
+    #[cfg(feature = "local")]
+    #[test]
+    fn a_transcript_ending_on_a_fixable_gap_starts_over_and_offers_retry() {
+        let fixable = "0 ms: Sign in to Clipy to use Clipy transcription. No transcript was made; the recorded audio is unchanged. Sign in, then Retry.";
+        let mut transcript = gap_transcript(fixable);
+        restart_if_retryable(&mut transcript);
+        assert_eq!(transcript.through_ms, 0);
+        assert!(transcript.gaps.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        write_json(&dir.path().join("transcript.json"), &gap_transcript(fixable)).unwrap();
+        assert!(transcript_needs_retry(dir.path()));
+    }
+
+    #[test]
+    fn a_finished_transcript_is_kept_on_retry() {
+        let settled = "0 ms: No speech was detected on the microphone; the recorded audio is unchanged.";
+        let mut transcript = gap_transcript(settled);
+        restart_if_retryable(&mut transcript);
+        assert_eq!(transcript.through_ms, 60_000);
+        assert_eq!(transcript.gaps.len(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        write_json(&dir.path().join("transcript.json"), &gap_transcript(settled)).unwrap();
+        assert!(!transcript_needs_retry(dir.path()));
+    }
 
     #[test]
     fn meeting_notes_are_linked_from_the_arec_once() {
