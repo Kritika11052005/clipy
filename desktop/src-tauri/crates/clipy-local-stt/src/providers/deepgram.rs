@@ -81,6 +81,29 @@ pub(crate) fn transcribe(
     parse(raw, input, PROVIDER, engine_name(PROVIDER, Some(model)))
 }
 
+/// Clipy's proxy forwards at most 50 keyterms of at most 100 characters
+/// (`lib/stt/deepgramProxy.ts`); duplicates and blanks are dropped first.
+const CLIPY_MAX_KEYTERMS: usize = 50;
+const CLIPY_MAX_KEYTERM_CHARS: usize = 100;
+
+fn clipy_keyterms(words: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for word in words {
+        let term = word.trim();
+        if term.is_empty()
+            || term.chars().count() > CLIPY_MAX_KEYTERM_CHARS
+            || out.iter().any(|seen| seen.eq_ignore_ascii_case(term))
+        {
+            continue;
+        }
+        out.push(term);
+        if out.len() == CLIPY_MAX_KEYTERMS {
+            break;
+        }
+    }
+    out
+}
+
 /// Clipy's hosted transcription: `base_url` is Clipy's API base (for
 /// example `https://clipy.online`), `token` the signed-in Clipy token. Clipy
 /// picks the model; its error messages are shown as they are.
@@ -88,14 +111,16 @@ pub(crate) fn transcribe_clipy(
     input: &AudioInput,
     token: &str,
     base_url: &str,
+    keyterms: &[String],
 ) -> Result<Transcript> {
     let url = join_url(base_url, "api/stt/v1/listen");
-    let query = [
+    let mut query: Vec<(&str, &str)> = vec![
         ("smart_format", "true"),
         ("punctuate", "true"),
         ("utterances", "true"),
         ("detect_language", "true"),
     ];
+    query.extend(clipy_keyterms(keyterms).into_iter().map(|term| ("keyterm", term)));
     let http = client()?;
     let raw = request_json_retrying_clipy(input.cancel, || {
         Ok(http

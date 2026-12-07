@@ -73,10 +73,12 @@ pub enum ProviderConfig {
     },
     /// Clipy's hosted transcription (Deepgram on Clipy's key), for someone
     /// signed in to Clipy: `token` is their Clipy token, `base_url` Clipy's
-    /// API base. Clipy picks the model.
+    /// API base. Clipy picks the model. `keyterms` are the user's
+    /// dictionary words, which Deepgram listens for (at most 50 are sent).
     Clipy {
         token: String,
         base_url: String,
+        keyterms: Vec<String>,
     },
 }
 
@@ -191,8 +193,12 @@ pub fn transcribe_with_provider(
             model,
             base_url,
         } => gemini::transcribe(&input, api_key, model.as_deref(), base_url.as_deref(), None),
-        ProviderConfig::Clipy { token, base_url } => {
-            deepgram::transcribe_clipy(&input, token, base_url)
+        ProviderConfig::Clipy {
+            token,
+            base_url,
+            keyterms,
+        } => {
+            deepgram::transcribe_clipy(&input, token, base_url, keyterms)
         }
     }
 }

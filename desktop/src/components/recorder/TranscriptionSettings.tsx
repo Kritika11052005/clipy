@@ -33,7 +33,10 @@ function Badge({ children, tone }: { children: ReactNode; tone: "flash" | "ok" }
 }
 
 /**
- * Settings → Transcription.
+ * Settings → Transcription, the models on this computer. They transcribe
+ * everything when "Transcribe with" (`TranscribeWith`) is On this Mac, and
+ * are the fallback when it is the cloud (`cloud`): the model in use is then
+ * marked Fallback rather than In use.
  *
  * Mac: the default model for this Mac on top, marked Recommended (Parakeet
  * English on the Neural Engine on Apple silicon, the Parakeet 110M word-list
@@ -52,7 +55,7 @@ function Badge({ children, tone }: { children: ReactNode; tone: "flash" | "ok" }
  * PC's language (and the model in use when it is another one), each with
  * Download and Delete; nothing downloads by itself there.
  */
-export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
+export function TranscriptionSettings({ heading, cloud = false }: { heading?: string; cloud?: boolean } = {}) {
   const t = useTranslations("desktop.settings.transcription");
   const [settings, setSettings] = useState<TranscriptionSettingsDto | null>(null);
   const [progress, setProgress] = useState<Record<string, number>>({});
@@ -239,7 +242,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
             model.label,
             <>
               {model.recommended && <Badge tone="flash">{t("recommended")}</Badge>}
-              {active && !pcLayout && <Badge tone="ok">{t("inUse")}</Badge>}
+              {active && !pcLayout && <Badge tone="ok">{cloud ? t("fallback") : t("inUse")}</Badge>}
             </>,
           )}
           subtitle={subtitle}
@@ -256,7 +259,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
   const appleRow = (
     <SettingRow
       key={APPLE}
-      title={title(t("engine.apple"), appleActive && <Badge tone="ok">{t("inUse")}</Badge>)}
+      title={title(t("engine.apple"), appleActive && <Badge tone="ok">{cloud ? t("fallback") : t("inUse")}</Badge>)}
       subtitle={t("apple.subtitle")}
       trailing={
         appleActive ? null : (
@@ -272,10 +275,10 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
     <>
       <SectionTitle>{heading ?? t("title")}</SectionTitle>
       <p className="px-5 pb-1 text-[12px] leading-snug text-ink-secondary">
-        {pcLayout ? t("introWindows", { device: deviceName }) : t("intro")}
+        {cloud && !pcLayout ? t("introCloud") : pcLayout ? t("introWindows", { device: deviceName }) : t("intro")}
       </p>
       <SettingRow
-        title={t("engine.title")}
+        title={t("engine.title", { device: deviceName })}
         subtitle={
           settings.engine === APPLE
             ? pcLayout
@@ -286,7 +289,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
         trailing={
           <InlineSelect<string>
             value={settings.engine}
-            ariaLabel={t("engine.title")}
+            ariaLabel={t("engine.title", { device: deviceName })}
             items={engines}
             onChange={(engine) => void choose(engine)}
           />

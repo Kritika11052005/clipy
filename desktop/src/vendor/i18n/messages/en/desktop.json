@@ -327,7 +327,7 @@
       "shortcuts": "Shortcuts"
     },
     "transcriptionTab": {
-      "modelTitle": "Speech model",
+      "modelTitle": "Models on this {device}",
       "wordsTitle": "Words and spelling"
     },
     "dismissError": "Dismiss",
@@ -488,9 +488,11 @@
     },
     "transcription": {
       "title": "Transcription",
-      "intro": "Local recordings are transcribed on this Mac. Clipy downloads its recommended open-source model by itself, and you can pick another model or Apple's built-in speech recognition instead. With either one your audio never leaves this Mac. Clipy transcription and your own key, below, send the audio out to be transcribed.",
+      "intro": "Clipy downloads its recommended open-source model by itself, and you can pick another model or Apple's built-in speech recognition instead. With either one your audio never leaves this Mac.",
+      "introCloud": "With the cloud chosen above, the model marked Fallback transcribes whenever the cloud can't be reached.",
       "recommended": "Recommended",
       "inUse": "In use",
+      "fallback": "Fallback",
       "otherModels": "Other models",
       "scope": {
         "english": "English only",
@@ -501,7 +503,7 @@
         "subtitle": "The languages your Mac supports. No download, and it transcribes live while you record."
       },
       "engine": {
-        "title": "Transcribe with",
+        "title": "Model on this {device}",
         "apple": "Apple (built in)",
         "appleHint": "Transcribes live while you record.",
         "modelHint": "Transcribes each recording right after you stop.",
@@ -562,7 +564,7 @@
         },
         "introWindows": "The recommended English model listens for these words while you talk, and every local transcript spells them exactly as you typed them."
       },
-      "introWindows": "Clipy transcribes your Local recordings after you stop: the audio is sent to Clipy, which transcribes it with Deepgram. To keep recordings on this {device}, pick a speech model below and choose Speech model under \"Transcribe recordings with\". Dictation always runs on this {device}, with the open-source model Clipy downloads by itself."
+      "introWindows": "Clipy transcribes your Local recordings after you stop: the audio is sent to Clipy, which transcribes it with Deepgram. To keep recordings on this {device}, pick a speech model below and choose On this {device} under Transcribe with. Dictation runs on this {device} with the open-source model Clipy downloads by itself, unless Transcribe with is the cloud."
     },
     "meetings": {
       "title": "Meeting notes",
@@ -583,23 +585,39 @@
       "writer": "Notes are written by {writer}.",
       "systemAudio": "Turn on system audio for the recording, so the call is captured."
     },
-    "ownKey": {
-      "title": "Transcribe recordings with",
-      "off": "Speech model",
-      "clipy": "Clipy transcription (beta)",
-      "offSubtitle": "Recordings use the speech model above. You can choose Clipy transcription, or a provider with your own key, instead.",
-      "onSubtitle": "Recordings saved on this computer are transcribed by {provider} with your key: their audio goes to {host}. Dictation keeps the speech model above.",
-      "clipySubtitle": "Beta. Recordings saved on this computer are transcribed by Clipy, which uses Deepgram: their audio goes to Clipy and Deepgram. You need to be signed in. Dictation keeps the speech model above.",
-      "providerItem": "{provider}, your key",
-      "keyLabel": "{provider} API key",
-      "keySaved": "{provider} key saved",
-      "replaceKey": "Replace",
-      "modelLabel": "Transcription model",
-      "modelPlaceholder": "Model (optional, the provider's default otherwise)",
-      "openRouterModelPlaceholder": "Model (optional, openai/whisper-large-v3-turbo otherwise)",
+    "transcribeWith": {
+      "title": "Transcribe with",
+      "intro": "One choice for Dictate, Show and recordings.",
+      "beta": "Beta",
+      "device": {
+        "title": "On this {device}",
+        "body": "Private and offline. Nothing leaves your {device}.",
+        "bodyPc": "The speech model below, on this {device}.",
+        "detail": "Dictate, Show and recordings are transcribed by the model below, on this {device}. Your audio never leaves it.",
+        "detailPc": "Dictate, Show and recordings use the speech model below. With a downloaded model your audio stays on this {device}; with Clipy (online), recordings are sent to Clipy."
+      },
+      "clipy": {
+        "title": "Clipy cloud",
+        "body": "Deepgram on Clipy. Better with names and accents. Nothing to set up.",
+        "detail": "Dictate, Show and recordings send their audio and your dictionary words to Clipy, which transcribes them with Deepgram. Video and screenshots stay on this {device}. You need to be signed in."
+      },
+      "key": {
+        "title": "Your own key",
+        "body": "OpenRouter, OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini.",
+        "provider": "Provider",
+        "detail": "Dictate, Show and recordings send their audio to {provider} ({host}) with your key. Video and screenshots stay on this {device}.",
+        "label": "{provider} API key",
+        "saved": "{provider} key saved",
+        "replace": "Replace",
+        "modelLabel": "Transcription model",
+        "modelPlaceholder": "Model (optional, the provider's default otherwise)",
+        "openRouterModelPlaceholder": "Model (optional, openai/whisper-large-v3-turbo otherwise)"
+      },
+      "fallbackMac": "If it can't be reached, this Mac transcribes instead.",
+      "fallbackPc": "If a dictation can't reach it, this {device} transcribes it instead.",
       "save": "Save",
       "saving": "Saving…",
-      "saved": "Saved. Used from the next recording."
+      "saved": "Saved."
     }
   },
   "ui": {

@@ -77,6 +77,24 @@ pub(crate) fn provider_chosen<R: Runtime>(app: &AppHandle<R>) -> bool {
     ) || clipy_chosen(app)
 }
 
+/// `config` with `words` for Clipy transcription to listen for (Deepgram
+/// keyterms). Other providers are returned as they are.
+pub(crate) fn with_keyterms(
+    config: clipy_local_stt::ProviderConfig,
+    words: Vec<String>,
+) -> clipy_local_stt::ProviderConfig {
+    match config {
+        clipy_local_stt::ProviderConfig::Clipy { token, base_url, .. } => {
+            clipy_local_stt::ProviderConfig::Clipy {
+                token,
+                base_url,
+                keyterms: words,
+            }
+        }
+        other => other,
+    }
+}
+
 /// The recipient name of Clipy transcription.
 const CLIPY: &str = "Clipy";
 
@@ -224,6 +242,9 @@ pub(crate) fn transcribe<R: Runtime>(
         OwnKey::SignedOut => return finish(transcript, SIGNED_OUT_GAP, duration_ms),
         OwnKey::Ready { config, recipient } => (config, recipient),
     };
+    // Clipy transcription listens for the saved dictionary words only. Names
+    // read from the screen stay on this computer, as that setting promises.
+    let config = with_keyterms(config, crate::transcription_dictionary::saved_prompt_words());
 
     status(
         app,

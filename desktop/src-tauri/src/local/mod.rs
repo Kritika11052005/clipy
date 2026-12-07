@@ -1293,9 +1293,18 @@ fn process<R: Runtime>(
             tracing::info!(duration_ms, "filled a take's movie duration from its metadata");
         }
     }
+    // On the Mac, cloud transcription that cannot run (signed out, offline,
+    // an error) falls back to the engine on this Mac instead of failing.
+    #[cfg(target_os = "macos")]
+    let (own, own_used) = match own {
+        own_key::OwnKey::SignedOut => (own_key::OwnKey::Off, false),
+        own => (own, own_used),
+    };
+    #[cfg(target_os = "macos")]
+    let mut cloud_fallback = false;
     #[cfg(target_os = "macos")]
     if own_used {
-        own_key::transcribe(
+        let sent = own_key::transcribe(
             app,
             dir,
             cancel,
@@ -1304,12 +1313,23 @@ fn process<R: Runtime>(
             &transcript_path,
             own,
             |recipient| record_own_key_recipient(dir, recipient),
-        )?;
+        );
+        #[cfg(target_os = "macos")]
+        if let Err(error) = sent {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(error);
+            }
+            tracing::warn!("cloud transcription failed, transcribing on this Mac: {error:#}");
+            transcript = Transcript::default();
+            cloud_fallback = true;
+        }
+        #[cfg(not(target_os = "macos"))]
+        sent?;
     }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     local_edition_transcribe(app, dir, cancel, handle, &video, &mut transcript, &transcript_path)?;
     #[cfg(target_os = "macos")]
-    if !own_used {
+    if !own_used || cloud_fallback {
         let model = crate::transcription_models::chosen_model(app);
         let apple_failed = resolve_apple_outcome(
             model.is_some(),
@@ -1333,6 +1353,9 @@ fn process<R: Runtime>(
                 model,
                 apple_failed,
             )?;
+        }
+        if cloud_fallback {
+            transcript.gaps.push(CLOUD_FALLBACK_GAP.to_string());
         }
     }
     // Cleanup, then the dictionary's spelling pass, before the status leaves
@@ -1559,6 +1582,37 @@ fn save_talk_live_words(dir: &Path, transcript: &Transcript) {
     if let Err(err) = write_json(&dir.join(TALK_LIVE_WORDS), &segments) {
         tracing::warn!("talk take live words could not be saved: {err:#}");
     }
+}
+
+/// The transcript's note when cloud transcription failed and this Mac
+/// transcribed the take instead.
+#[cfg(target_os = "macos")]
+const CLOUD_FALLBACK_GAP: &str =
+    "0 ms: Cloud transcription could not transcribe this take, so it was transcribed on this Mac instead.";
+
+/// Whether "Transcribe with" is Clipy cloud (signed in) or a provider with
+/// its key, so a dictation can be transcribed without a local model.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn cloud_dictation_ready<R: Runtime>(app: &AppHandle<R>) -> bool {
+    matches!(own_key::chosen(app), own_key::OwnKey::Ready { .. })
+}
+
+/// A dictation with "Transcribe with" set to Clipy cloud or the user's own
+/// key: `None` when neither is chosen and ready (signed out, no key), so the
+/// model on this computer transcribes it. Blocking; the caller bounds the
+/// wait with `cancel` and falls back to the local words on any error.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn transcribe_dictation_in_cloud<R: Runtime>(
+    app: &AppHandle<R>,
+    pcm: &[f32],
+    cancel: &clipy_local_stt::CancelToken,
+) -> Option<anyhow::Result<clipy_local_stt::Transcript>> {
+    let own_key::OwnKey::Ready { config, .. } = own_key::chosen(app) else {
+        return None;
+    };
+    let config = own_key::with_keyterms(config, crate::transcription_dictionary::saved_prompt_words());
+    Some(clipy_local_stt::transcribe_with_provider(pcm, &config, cancel).map_err(anyhow::Error::from))
 }
 
 /// Whether new recordings are transcribed by a provider or by Clipy

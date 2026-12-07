@@ -1039,6 +1039,7 @@ fn clipy_posts_wav_with_the_clipy_token_and_reads_the_deepgram_answer() {
     let config = ProviderConfig::Clipy {
         token: KEY.into(),
         base_url: format!("{}/", server.base()),
+        keyterms: vec![],
     };
     let t = transcribe_with_provider(&audio(2.0, &[]), &config, &CancelToken::new()).unwrap();
     assert_eq!(t.segments[0].text, "Hello from Clipy.");
@@ -1061,6 +1062,36 @@ fn clipy_posts_wav_with_the_clipy_token_and_reads_the_deepgram_answer() {
 }
 
 #[test]
+fn clipy_sends_dictionary_words_as_keyterms() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({ "results": {
+                "channels": [{ "detected_language": "en" }],
+                "utterances": [{ "start": 0.2, "end": 1.4, "transcript": "Ask Sawyer." }]
+            }}),
+        )
+    });
+    let mut words: Vec<String> = vec![" Sawyer ".into(), "sawyer".into(), "".into(), "x".repeat(101)];
+    words.extend((0..60).map(|i| format!("term{i}")));
+    let config = ProviderConfig::Clipy {
+        token: KEY.into(),
+        base_url: server.base(),
+        keyterms: words,
+    };
+    transcribe_with_provider(&audio(2.0, &[]), &config, &CancelToken::new()).unwrap();
+    let url = &server.requests()[0].url;
+    let terms: Vec<&str> = url
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("keyterm="))
+        .collect();
+    assert_eq!(terms.len(), 50, "{url}");
+    assert_eq!(terms[0], "Sawyer");
+    assert_eq!(terms[1], "term0");
+    assert!(url.contains("detect_language=true"));
+}
+
+#[test]
 fn clipy_errors_show_clipys_message() {
     let reply = Arc::new(std::sync::Mutex::new((200u16, json!({}))));
     let current = reply.clone();
@@ -1075,6 +1106,7 @@ fn clipy_errors_show_clipys_message() {
             &ProviderConfig::Clipy {
                 token: KEY.into(),
                 base_url: server.base(),
+                keyterms: vec![],
             },
             &CancelToken::new(),
         )

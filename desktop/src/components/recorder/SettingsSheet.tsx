@@ -33,10 +33,7 @@ import { LocalPreferences } from "../../edition-local/LocalPreferences";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
 import { ShortcutsEditor } from "./ShortcutsEditor";
-import { TranscriptionDictionary } from "./TranscriptionDictionary";
-import { TranscriptCleanup } from "./TranscriptCleanup";
-import { TranscriptionSettings } from "./TranscriptionSettings";
-import { OwnKeyTranscription } from "./OwnKeyTranscription";
+import { TranscriptionTab } from "./TranscriptionTab";
 import { WindowCaptureChoice } from "./WindowCaptureChoice";
 import { Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
 
@@ -464,11 +461,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
 
         {tab === "transcription" && HAS_TRANSCRIPTION_TAB && (
           <div key="transcription" className="clipy-fade-in pb-4">
-            <TranscriptionSettings heading={t("transcriptionTab.modelTitle")} />
-            <OwnKeyTranscription />
-            <SectionTitle>{t("transcriptionTab.wordsTitle")}</SectionTitle>
-            <TranscriptCleanup />
-            <TranscriptionDictionary />
+            <TranscriptionTab />
           </div>
         )}
 

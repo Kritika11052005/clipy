@@ -5,7 +5,7 @@
 <h1 align="center">Clipy</h1>
 
 <p align="center">
-	The open-source, AI-native screen recorder for Claude Code, Codex and Cursor. Let your AI agents watch any video and see your screen.
+	The open-source, AI-native screen recorder. Let any AI agent, from ChatGPT and Claude to Claude Code, Codex and Cursor, watch any video and see your screen.
 </p>
 
 <p align="center">
@@ -123,6 +123,8 @@ command:
 - [video-to-markdown](https://github.com/clipy-recorder/video-to-markdown)
   turns a YouTube video, a Loom link or a video file into a Markdown file with
   the transcript, key moments and screenshots.
+- [clipy-mcp](https://github.com/clipy-recorder/clipy-mcp)
+  is the screen recording MCP server, for any MCP client.
 
 ## How it works
 
@@ -437,6 +439,11 @@ running on your machine with Ollama or LM Studio.
 | Meeting notes from a model provider | The meeting transcript, with speaker names, goes to that provider, under its terms. With Ollama or LM Studio, nothing leaves your machine. See [meeting notes](docs/meetings.md#where-your-data-goes). |
 
 ## FAQ
+
+**Does it work with ChatGPT, Claude and other AI agents?**
+Yes. Every recording becomes a `recording.arec`: plain Markdown with the transcript, the key moments and a
+screenshot of each. Attach it in ChatGPT, Claude or Gemini, or hand it to any agent that reads files. Coding
+agents get one-line setups below.
 
 **Is there a screen recorder for Claude Code?**
 Yes. `npx @clipy/cli@latest setup claude` adds a **Record with Clipy** button above the Claude Code prompt and
