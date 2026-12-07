@@ -2247,6 +2247,19 @@ export function listLocalLibrary(): Promise<LocalLibraryRowDto[]> {
   return invoke<LocalLibraryRowDto[]>("list_local_library");
 }
 
+/** A local recording whose title, whole transcript or key moments hold
+ * some words of the search: `words` are their positions in the query. */
+export interface LocalLibrarySearchHitDto {
+  id: string;
+  words: number[];
+}
+
+/** Searches every local recording's title, whole transcript and key moments
+ * for the words of `query` (`search_local_library`). */
+export function searchLocalLibrary(query: string): Promise<LocalLibrarySearchHitDto[]> {
+  return invoke<LocalLibrarySearchHitDto[]>("search_local_library", { query });
+}
+
 /** Opens (or focuses) the Local library window, on `id` when given. */
 export function showLocalLibrary(id?: string): Promise<void> {
   return invoke<void>("show_local_library", { id: id ?? null });

@@ -564,6 +564,7 @@ pub fn run() {
             local::viewer::show_local_viewer,
             local::viewer::reveal_local_recording_file,
             local::library::list_local_library,
+            local::library::search_local_library,
             local::library::show_local_library,
             local::library::save_local_recording_video,
             local::library::export_local_recording_zip,

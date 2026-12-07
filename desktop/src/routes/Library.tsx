@@ -12,6 +12,7 @@ import {
   readLocalRecording,
   revealLocalRecordingFile,
   saveLocalRecordingVideo,
+  searchLocalLibrary,
   type LocalLibraryRowDto,
   type LocalRecordingDto,
 } from "../lib/bridge";
@@ -70,12 +71,94 @@ export function suggestedName(row: { title: string | null; updatedAtMs: number }
   return `${row.title?.trim() || "Clipy recording"} ${stamp}`;
 }
 
-/** Does the row match every word of the search, in its title or what was said? */
-export function matchesQuery(row: LocalLibraryRowDto, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+/**
+ * Lower case, curly quotes made straight, white space collapsed. Rust's
+ * `normalize_search` (`local/library.rs`) does the same; keep them in step.
+ */
+export function normalizeSearch(text: string): string {
+  return text
+    .replace(/[‘’ʼ]/g, "'")
+    .replace(/[“”]/g, '"')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The words of a search, as both sides number them. */
+function searchWords(query: string): string[] {
+  return normalizeSearch(query).split(" ").filter(Boolean);
+}
+
+/**
+ * Does the row match every word of the search. Each word may be in what the
+ * row shows (its title, the first words of the transcript, and `shown`: the
+ * time and day the list names it by) or in `found`, the positions of the
+ * words Rust found in the whole transcript and key moments
+ * (`searchLocalLibrary`), since the polled list does not carry them. A query
+ * can mix the two: "today safari".
+ */
+export function matchesQuery(
+  row: LocalLibraryRowDto,
+  query: string,
+  shown = "",
+  found: ReadonlySet<number> = new Set(),
+): boolean {
+  const words = searchWords(query);
   if (words.length === 0) return true;
-  const haystack = `${row.title ?? ""} ${row.preview ?? ""}`.toLowerCase();
-  return words.every((word) => haystack.includes(word));
+  const haystack = normalizeSearch(`${row.title ?? ""} ${row.preview ?? ""} ${shown}`);
+  return words.every((word, at) => found.has(at) || haystack.includes(word));
+}
+
+/** How long typing has to pause before the whole-library search runs. */
+const SEARCH_DEBOUNCE_MS = 150;
+
+/**
+ * What the whole-library search can match changes when a recording is
+ * added, removed, or gets its transcript or moments (its stage, moment count
+ * or update time moves), so the search runs again on any of those.
+ */
+export function searchRevision(rows: LocalLibraryRowDto[] | null): string {
+  return (rows ?? [])
+    .map((row) => `${row.id}:${row.stage}:${row.momentCount}:${row.updatedAtMs}:${row.preview?.length ?? 0}`)
+    .join("|");
+}
+
+/**
+ * For each recording the whole-library search found words in, the positions
+ * of those words; null while it has not answered for this exact query (or
+ * there is none). Runs again when `revision` changes, so a take that finishes
+ * transcribing during a search is found too, and keeps the last answer for
+ * the query meanwhile. A failed search leaves only what the rows themselves
+ * match.
+ */
+export function useLibrarySearch(
+  query: string,
+  revision: string,
+): { hits: Map<string, Set<number>> | null; pending: boolean } {
+  const [result, setResult] = useState<{ query: string; hits: Map<string, Set<number>> } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const trimmed = normalizeSearch(query);
+  useEffect(() => {
+    if (!trimmed) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      searchLocalLibrary(trimmed)
+        .then((found) => {
+          if (live) setResult({ query: trimmed, hits: new Map(found.map((hit) => [hit.id, new Set(hit.words)])) });
+        })
+        .catch(() => {
+          if (live) setFailed(trimmed);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [trimmed, revision]);
+  if (!trimmed) return { hits: null, pending: false };
+  if (result?.query === trimmed) return { hits: result.hits, pending: false };
+  return { hits: null, pending: failed !== trimmed };
 }
 
 function fileName(path: string): string {
@@ -163,7 +246,16 @@ export default function Library() {
     document.title = t("title");
   }, [t]);
 
-  const visible = useMemo(() => (rows ?? []).filter((row) => matchesQuery(row, query)), [rows, query]);
+  const revision = useMemo(() => searchRevision(rows), [rows]);
+  const search = useLibrarySearch(query, revision);
+  const visible = useMemo(
+    () =>
+      (rows ?? []).filter((row) => {
+        const shown = `${shownTime(format, row.updatedAtMs)} ${dayLabel(t, format, row.updatedAtMs)}`;
+        return matchesQuery(row, query, shown, search.hits?.get(row.id));
+      }),
+    [rows, query, search.hits, format, t],
+  );
   const selected = visible.find((row) => row.id === selectedId) ?? visible[0] ?? null;
   const total = (rows ?? []).reduce((sum, row) => sum + row.bytes, 0);
 
@@ -238,11 +330,18 @@ export default function Library() {
       {rows && rows.length === 0 && <EmptyState />}
       {rows && rows.length > 0 && (
         <div className="grid min-h-0 flex-1 grid-cols-[340px_minmax(0,1fr)]">
-          <RecordingList rows={visible} query={query} selectedId={selected?.id ?? null} onSelect={setSelectedId} format={format} />
+          <RecordingList
+            rows={visible}
+            query={query}
+            searching={search.pending}
+            selectedId={selected?.id ?? null}
+            onSelect={setSelectedId}
+            format={format}
+          />
           <section className="min-w-0 overflow-y-auto">
             {selected ? (
               <RecordingDetail key={selected.id} row={selected} onChanged={refresh} />
-            ) : (
+            ) : search.pending ? null : (
               <p className="mt-24 text-center text-[14px] text-ink-secondary">{t("noMatch", { query })}</p>
             )}
           </section>
@@ -253,6 +352,11 @@ export default function Library() {
 }
 
 type Formatter = ReturnType<typeof useFormatter>;
+
+/** The time a row is named by when it has no title (see `RecordingRow`). */
+function shownTime(format: Formatter, ms: number): string {
+  return format.dateTime(new Date(ms), { hour: "numeric", minute: "2-digit" });
+}
 
 export function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">>, format: Formatter, ms: number): string {
   const start = new Date();
@@ -266,12 +370,15 @@ export function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">
 function RecordingList({
   rows,
   query,
+  searching,
   selectedId,
   onSelect,
   format,
 }: {
   rows: LocalLibraryRowDto[];
   query: string;
+  /** The whole-library search has not answered yet: no "no match" until it has. */
+  searching: boolean;
   selectedId: string | null;
   onSelect: (id: string) => void;
   format: Formatter;
@@ -293,7 +400,7 @@ function RecordingList({
   return (
     <aside data-library-list aria-label={t("title")} className="flex min-h-0 flex-col border-r border-subtle bg-surface">
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-        {rows.length === 0 && <p className="px-2 py-8 text-center text-[13px] text-ink-secondary">{t("noMatch", { query })}</p>}
+        {rows.length === 0 && !searching && <p className="px-2 py-8 text-center text-[13px] text-ink-secondary">{t("noMatch", { query })}</p>}
         {groups.map((group) => (
           <div key={group.label}>
             <h2 className="sticky top-0 z-[1] bg-surface/95 px-2 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted backdrop-blur">
@@ -361,7 +468,7 @@ function RecordingRow({
 }) {
   const t = useTranslations("desktop.library");
   const status = statusOf(row);
-  const time = format.dateTime(new Date(row.updatedAtMs), { hour: "numeric", minute: "2-digit" });
+  const time = shownTime(format, row.updatedAtMs);
   return (
     <button
       ref={buttonRef}
