@@ -200,6 +200,20 @@ export function ShortcutsEditor({
     [talkChanged],
   );
 
+  const saveSounds = useCallback(
+    async (sounds: boolean) => {
+      setError(null);
+      try {
+        await setTalkSettings({ sounds });
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        talkChanged();
+      }
+    },
+    [talkChanged],
+  );
+
   const commit = useCallback(
     async (target: RecorderShortcutAction | "stop", hotkey: string) => {
       setBusy(true);
@@ -400,6 +414,20 @@ export function ShortcutsEditor({
             disabled={talk.key === "off" && talk.dictateKey === "off"}
             onChange={(on) => void savePauseMedia(on)}
             label={tTalk("pauseMedia.title")}
+          />
+        </div>
+      )}
+      {talk?.supported && (
+        <div className={`flex items-center gap-3 px-5 py-2 ${talk.key === "off" && talk.dictateKey === "off" ? "opacity-50" : ""}`}>
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-semibold leading-tight text-ink-text">{tTalk("sounds.title")}</div>
+            <div className="text-[11px] leading-snug text-ink-secondary">{tTalk("sounds.subtitle")}</div>
+          </div>
+          <Switch
+            checked={talk.sounds}
+            disabled={talk.key === "off" && talk.dictateKey === "off"}
+            onChange={(on) => void saveSounds(on)}
+            label={tTalk("sounds.title")}
           />
         </div>
       )}

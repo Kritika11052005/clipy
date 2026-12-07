@@ -92,6 +92,8 @@ mod camera_effects;
 #[cfg(target_os = "macos")]
 mod camera_preview_ws;
 mod recorder_actions;
+// Start, stop and discard sounds for talk and dictation takes.
+mod sound_cue;
 mod window_picker;
 mod thumbnails;
 #[cfg(target_os = "windows")]

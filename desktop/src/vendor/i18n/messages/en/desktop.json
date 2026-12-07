@@ -480,6 +480,10 @@
       "pauseMedia": {
         "title": "Pause media while talking",
         "subtitle": "Pauses Music, Spotify or the TV app while you talk and resumes it when you finish, unless you changed it meanwhile. macOS asks once before Clipy can control each app. Videos in a browser keep playing."
+      },
+      "sounds": {
+        "title": "Sounds when talking",
+        "subtitle": "A short chime when Clipy starts listening, another when you let go, and a different one when a take is thrown away."
       }
     },
     "transcription": {

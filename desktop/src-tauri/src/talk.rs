@@ -98,6 +98,8 @@ const KEY_STORE: &str = "talk_key";
 const DICTATE_KEY_STORE: &str = "dictate_key";
 /// Pause playing media for the length of a take. Off unless turned on.
 const PAUSE_MEDIA_STORE: &str = "talk_pause_media";
+/// Play a short sound when a take starts and ends. On unless turned off.
+const SOUNDS_STORE: &str = "talk_sounds";
 
 /// The two kinds of talk take, each with its own key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,6 +485,35 @@ pub(crate) fn pause_media(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn sounds_on(app: &AppHandle) -> bool {
+    app.store(crate::commands::SETTINGS_STORE)
+        .ok()
+        .and_then(|s| s.get(SOUNDS_STORE))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Plays `sound` unless the user turned talk sounds off.
+fn cue(app: &AppHandle, sound: crate::sound_cue::Cue) {
+    if sounds_on(app) {
+        crate::sound_cue::play(sound);
+    }
+}
+
+/// The sound a take makes as it ends: Stop when it will paste, Cancel when
+/// it is thrown away (Esc, or too short to keep), none when a recording took
+/// over a dictation (that recording has its own feedback).
+fn end_cue(stopped: bool, interrupted: bool, accidental: bool) -> Option<crate::sound_cue::Cue> {
+    use crate::sound_cue::Cue;
+    if interrupted {
+        None
+    } else if stopped && !accidental {
+        Some(Cue::Stop)
+    } else {
+        Some(Cue::Cancel)
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TalkSettingsDto {
@@ -502,6 +533,8 @@ pub struct TalkSettingsDto {
     dictate_key: &'static str,
     /// Pause Apple Music, Spotify or the TV app while a take runs.
     pause_media: bool,
+    /// Play a sound when a take starts, ends or is thrown away.
+    sounds: bool,
     /// What macOS does on a Fn press: `nothing`, `input_source`, `emoji`,
     /// `dictation`, or `None` when it could not be read. Anything but
     /// `nothing` opens on top of a Fn take, so Settings says how to change it.
@@ -525,6 +558,7 @@ pub fn get_talk_settings(app: AppHandle) -> TalkSettingsDto {
         key: show.as_str(),
         dictate_key: dictate.as_str(),
         pause_media: pause_media(&app),
+        sounds: sounds_on(&app),
         fn_usage: fn_usage(),
     }
 }
@@ -535,6 +569,7 @@ pub fn set_talk_settings(
     key: Option<String>,
     dictate_key: Option<String>,
     pause_media: Option<bool>,
+    sounds: Option<bool>,
 ) -> Result<(), String> {
     let store = app
         .store(crate::commands::SETTINGS_STORE)
@@ -565,6 +600,9 @@ pub fn set_talk_settings(
             return Err("Pausing media while talking is available on Mac only for now".into());
         }
         store.set(PAUSE_MEDIA_STORE, serde_json::json!(on));
+    }
+    if let Some(on) = sounds {
+        store.set(SOUNDS_STORE, serde_json::json!(on));
     }
     store.save().map_err(|e| e.to_string())?;
     if pause_media == Some(true) {
@@ -658,8 +696,8 @@ pub async fn capture_talk_key(
         };
         let value = Some(key.as_str().to_string());
         match kind {
-            TalkKind::Show => set_talk_settings(app, value, None, None)?,
-            TalkKind::Dictate => set_talk_settings(app, None, value, None)?,
+            TalkKind::Show => set_talk_settings(app, value, None, None, None)?,
+            TalkKind::Dictate => set_talk_settings(app, None, value, None, None)?,
         }
         Ok(Some(key.as_str()))
     }
@@ -673,8 +711,8 @@ pub async fn capture_talk_key(
         };
         let value = Some(key.as_str().to_string());
         match kind {
-            TalkKind::Show => set_talk_settings(app, value, None, None)?,
-            TalkKind::Dictate => set_talk_settings(app, None, value, None)?,
+            TalkKind::Show => set_talk_settings(app, value, None, None, None)?,
+            TalkKind::Dictate => set_talk_settings(app, None, value, None, None)?,
         }
         Ok(Some(key.as_str()))
     }
@@ -1684,6 +1722,9 @@ mod mac {
                 pending: None,
             });
         }
+        // First, before the microphone opens, so the key press is answered
+        // at once and the chime is not in the take.
+        cue(app, crate::sound_cue::Cue::Start);
         if pause_media(app) {
             crate::media_pause::pause_for_take();
         }
@@ -1934,7 +1975,7 @@ mod mac {
             Show(String, PathBuf),
             Dictate(crate::dictation::Capture, Option<String>),
         }
-        let (ending, target, released_in, started) = {
+        let (ending, target, released_in, started, end_sound) = {
             let mut guard = SESSION.lock();
             let Some(session) = guard.as_mut() else {
                 return;
@@ -1943,6 +1984,11 @@ mod mac {
                 return;
             }
             session.phase = Phase::Finishing;
+            let end_sound = end_cue(
+                how == End::Stop,
+                how == End::Interrupted,
+                !already_stopped && session.started.elapsed() < MIN_TAKE,
+            );
             let ending = match session.kind {
                 TalkKind::Show => session
                     .recording_id
@@ -1960,6 +2006,7 @@ mod mac {
                     session.target,
                     session.released_in.unwrap_or(frontmost),
                     session.started,
+                    end_sound,
                 ),
                 None => {
                     drop(guard);
@@ -1968,6 +2015,9 @@ mod mac {
                 }
             }
         };
+        if let Some(sound) = end_sound {
+            cue(app, sound);
+        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             match ending {
@@ -2497,6 +2547,9 @@ mod win {
                 pending: None,
             });
         }
+        // Before the microphone opens: answers the key press at once and
+        // keeps the chime out of the take.
+        cue(app, crate::sound_cue::Cue::Start);
         if kind == TalkKind::Dictate {
             crate::dictation::pill::show(app);
         }
@@ -2689,7 +2742,7 @@ mod win {
             Show(String, PathBuf),
             Dictate(crate::dictation::Capture),
         }
-        let (ending, model, target, released_in, started) = {
+        let (ending, model, target, released_in, started, end_sound) = {
             let mut guard = SESSION.lock();
             let Some(session) = guard.as_mut() else {
                 return;
@@ -2698,6 +2751,11 @@ mod win {
                 return;
             }
             session.phase = Phase::Finishing;
+            let end_sound = end_cue(
+                how == End::Stop,
+                how == End::Interrupted,
+                !already_stopped && session.started.elapsed() < MIN_TAKE,
+            );
             let ending = match session.kind {
                 TalkKind::Show => session
                     .recording_id
@@ -2713,6 +2771,7 @@ mod win {
                     session.target,
                     session.released_in.unwrap_or(frontmost),
                     session.started,
+                    end_sound,
                 ),
                 None => {
                     drop(guard);
@@ -2721,6 +2780,9 @@ mod win {
                 }
             }
         };
+        if let Some(sound) = end_sound {
+            cue(app, sound);
+        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             match ending {
@@ -3481,6 +3543,15 @@ mod tests {
     #[test]
     fn option_is_the_default_talk_key() {
         assert_eq!(TalkKey::default(), TalkKey::Option);
+    }
+
+    #[test]
+    fn a_kept_take_pops_a_thrown_away_one_cancels_and_an_interrupted_one_is_silent() {
+        use crate::sound_cue::Cue;
+        assert_eq!(end_cue(true, false, false), Some(Cue::Stop));
+        assert_eq!(end_cue(true, false, true), Some(Cue::Cancel), "too short to keep");
+        assert_eq!(end_cue(false, false, false), Some(Cue::Cancel), "Esc");
+        assert_eq!(end_cue(false, true, false), None, "a recording took over");
     }
 
     #[test]

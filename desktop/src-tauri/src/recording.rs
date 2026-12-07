@@ -1264,7 +1264,10 @@ impl RecordingController {
             }
         }
 
-        if bytes_written > 0 { crate::recorder_actions::play_stop_sound(); }
+        // A talk take plays its own stop or discard cue (`talk.rs`).
+        if bytes_written > 0 && !crate::talk::take_in_progress() {
+            crate::recorder_actions::play_stop_sound();
+        }
 
         let wall_duration_ms = stopped_at.duration_since(started_at).as_millis() as u64;
         let duration_ms = probe_mp4_duration_ms(&file_path).unwrap_or(effective_elapsed_ms);

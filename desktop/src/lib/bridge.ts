@@ -1497,6 +1497,8 @@ export interface TalkSettingsDto {
   dictateKey: TalkKey;
   /** Pause Apple Music, Spotify or the TV app while a take runs. Off by default. */
   pauseMedia: boolean;
+  /** Play a sound when a take starts, ends or is thrown away. On by default. */
+  sounds: boolean;
   fnUsage: FnUsage | null;
 }
 
@@ -1504,11 +1506,17 @@ export function getTalkSettings(): Promise<TalkSettingsDto> {
   return invoke<TalkSettingsDto>("get_talk_settings");
 }
 
-export function setTalkSettings(change: { key?: TalkKey; dictateKey?: TalkKey; pauseMedia?: boolean }): Promise<void> {
+export function setTalkSettings(change: {
+  key?: TalkKey;
+  dictateKey?: TalkKey;
+  pauseMedia?: boolean;
+  sounds?: boolean;
+}): Promise<void> {
   return invoke<void>("set_talk_settings", {
     key: change.key ?? null,
     dictateKey: change.dictateKey ?? null,
     pauseMedia: change.pauseMedia ?? null,
+    sounds: change.sounds ?? null,
   });
 }
 
