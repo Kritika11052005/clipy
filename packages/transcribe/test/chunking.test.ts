@@ -8,6 +8,7 @@ import {
   parseSilencedetectOutput,
   planChunks,
   speechSecIn,
+  speechSpan,
   toTimeline,
   tokensInCore,
   trimToSpeech,
@@ -286,6 +287,22 @@ describe("speechSecIn and trimToSpeech", () => {
   it("trims silence off both edges", () => {
     expect(trimToSpeech(silences, 1, 10)).toEqual({ startSec: 2, endSec: 9 });
     expect(trimToSpeech(silences, 3, 4)).toEqual({ startSec: 3, endSec: 4 });
+  });
+});
+
+describe("speechSpan", () => {
+  it("keeps ordinary trimming when speech remains, falls back when noSpeech leaves speech, and returns null when noSpeech covers the whole span", () => {
+    expect(speechSpan([{ startSec: 0, endSec: 2 }, { startSec: 7, endSec: 10 }], 0, 10, [{ startSec: 0, endSec: 10 }])).toEqual({
+      startSec: 2,
+      endSec: 7,
+    });
+    expect(speechSpan([{ startSec: 0, endSec: 8 }], 0, 8)).toEqual({ startSec: 0, endSec: 8 });
+    expect(speechSpan([{ startSec: 0, endSec: 8 }], 0, 8, [])).toEqual({ startSec: 0, endSec: 8 });
+    expect(speechSpan([{ startSec: 0, endSec: 8 }], 0, 8, [{ startSec: 0, endSec: 1 }, { startSec: 6, endSec: 8 }])).toEqual({
+      startSec: 1,
+      endSec: 6,
+    });
+    expect(speechSpan([{ startSec: 0, endSec: 8 }], 0, 8, [{ startSec: 0, endSec: 8 }])).toBeNull();
   });
 });
 

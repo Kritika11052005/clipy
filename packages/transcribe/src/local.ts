@@ -11,6 +11,7 @@ import { throwIfAborted } from "./audio.js";
 import {
   groupTokensIntoSegments,
   planChunks,
+  speechSpan,
   tokensInCore,
   toTimeline,
   trimToSpeech,
@@ -263,12 +264,12 @@ export async function transcribeLocal(
   const noSpeech = await piecesWithoutSpeech(input, plan, model === "english-fast" ? "strict" : "invents");
   // Parakeet loses speech in a piece that is mostly dead silence (it normalises
   // over the whole piece), so each piece is trimmed to its speech first.
-  const quiet = input.noSpeech ? await input.noSpeech() : [];
+  const quiet = input.noSpeech ? await input.noSpeech() : undefined;
   throwIfAborted(input.signal);
   const withSpeech = plan.filter((p) => !noSpeech.has(p.index));
   // Trim dead silence off the audio actually sent; a piece's owned core is
   // unchanged, so gaps and token cores still come from the untrimmed piece.
-  const trimmed = withSpeech.map((p) => trimPieceToSpeech(p, quiet));
+  const trimmed = withSpeech.map((p) => trimPieceToSpeech(p, quiet ?? []));
 
   const job: Job = {
     config,
@@ -318,8 +319,8 @@ export async function transcribeLocal(
     } else {
       // Whisper gives no token times: one segment over the speech in the piece.
       const text = a.text.trim();
-      const span = trimToSpeech(silences, audio.extractStartSec, audio.extractStartSec + audio.extractDurSec);
-      if (text) wholePieces.push({ start: span.startSec, end: span.endSec, text });
+      const span = speechSpan(silences, audio.extractStartSec, audio.extractStartSec + audio.extractDurSec, quiet);
+      if (text && span) wholePieces.push({ start: span.startSec, end: span.endSec, text });
     }
   }
   timed.sort((x, y) => x.t - y.t);
