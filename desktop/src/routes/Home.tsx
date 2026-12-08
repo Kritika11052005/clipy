@@ -7,6 +7,7 @@ import {
 } from "../lib/captureSelection";
 import { cancelWindowPicker, pickWindowInteractively } from "../lib/windowPicker";
 import { SelectDesktopSheet } from "../components/recorder/SelectDesktopSheet";
+import { UploadToClipy } from "../components/UploadToClipy";
 import { DEFAULT_CAMERA_LOOK } from "../lib/cameraLook";
 import { normalizeWebcamAppearance } from "../lib/cameraView";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
@@ -3556,13 +3557,16 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                   {localStageLabel(localJob, t)}
                 </p>
                 {localJob.stage === "ready" && (
-                  <button
-                    type="button"
-                    onClick={() => void showLocalViewer(localJob.id)}
-                    className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline"
-                  >
-                    {t("home.open")}
-                  </button>
+                  <span className="flex shrink-0 flex-wrap items-center justify-end gap-x-2.5 text-[12px]">
+                    <UploadToClipy id={localJob.id} cloud={localJob.cloud} uploading={localJob.uploading} variant="link" />
+                    <button
+                      type="button"
+                      onClick={() => void showLocalViewer(localJob.id)}
+                      className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline"
+                    >
+                      {t("home.open")}
+                    </button>
+                  </span>
                 )}
               </div>
             )}

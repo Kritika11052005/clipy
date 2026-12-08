@@ -33,6 +33,25 @@ use crate::types::{EVENT_SHARE_LINK_READY, EVENT_STUDIO_RECORDING_UPDATED};
 // is roughly 3 GiB/hour. Requiring 5 GiB avoids immediate encoder/uploader
 // failures while still allowing short urgent recordings on tight disks.
 const MIN_RECORDING_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// What `upload_from_disk` is sending: a stranded Instant take (deleted once
+/// the server has it) or a Local recording the user chose to share (kept).
+enum DiskUpload {
+    Recovery,
+    LocalTake {
+        take_id: String,
+        name: Option<String>,
+        /// Set by the take's Cancel, possibly before this upload owns the
+        /// controller; read once it does.
+        cancel_requested: Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+/// Shown as they are by the Local library, the viewer and the recorder.
+pub(crate) const LOCAL_UPLOAD_BUSY_RECORDING: &str =
+    "Finish the current recording first, then upload this one.";
+pub(crate) const LOCAL_UPLOAD_BUSY_UPLOAD: &str =
+    "Another upload is still running. Try again when it finishes.";
+
 const LOCAL_RECOVERY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SCREEN_CHARM_COMPAT_FRAME_RATE: f64 = 60.0;
 const SCREEN_CHARM_ZOOM_DURATION_S: f64 = 0.8;
@@ -661,6 +680,9 @@ pub struct RecordingController {
     /// into countdown while the .app is being swapped, and the swap can
     /// never begin once a start is past its phase check.
     start_restart_gate: Arc<tokio::sync::Mutex<()>>,
+    /// The Local take whose Upload to Clipy owns the upload right now, so
+    /// its Cancel never reaches a recording or another upload.
+    local_take_upload: Arc<Mutex<Option<String>>>,
 }
 
 /// `stop()` called with nothing recording: a double Stop (tray, hotkey and
@@ -708,6 +730,7 @@ impl RecordingController {
             last_studio_recording: Arc::new(Mutex::new(None)),
             upload_cancel: Arc::new(Mutex::new(None)),
             start_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
+            local_take_upload: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1656,93 +1679,228 @@ impl RecordingController {
         bearer: String,
         file_path: PathBuf,
     ) -> Result<ShareLinkDto> {
-        let _start_gate = self.start_restart_gate.lock().await;
+        self.upload_from_disk(app, bearer, file_path, DiskUpload::Recovery)
+            .await
+    }
+
+    /// Sends a finished Local recording's video to Clipy and returns its share
+    /// link. Unlike a recovery the take's folder stays exactly as it was: the
+    /// upload is a copy, and the local AREC, transcript and frames keep
+    /// working. The cursor sidecar beside the MP4 (`recording.cursor.json`)
+    /// goes up too, so the cloud key moments see the same clicks and Flares.
+    pub async fn upload_local_take<R: Runtime + 'static>(
+        &self,
+        app: &AppHandle<R>,
+        bearer: String,
+        file_path: PathBuf,
+        take_id: String,
+        name: Option<String>,
+        cancel_requested: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<ShareLinkDto> {
+        self.upload_from_disk(
+            app,
+            bearer,
+            file_path,
+            DiskUpload::LocalTake {
+                take_id,
+                name,
+                cancel_requested,
+            },
+        )
+        .await
+    }
+
+    async fn upload_from_disk<R: Runtime + 'static>(
+        &self,
+        app: &AppHandle<R>,
+        bearer: String,
+        file_path: PathBuf,
+        kind: DiskUpload,
+    ) -> Result<ShareLinkDto> {
+        let local = matches!(kind, DiskUpload::LocalTake { .. });
+        let metadata = tokio::fs::symlink_metadata(&file_path)
+            .await
+            .with_context(|| format!("read recording file {}", file_path.display()))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            bail!("the recording to upload must be a regular file");
+        }
+        // A Local take never waits behind a start or another upload: a
+        // queued request would start later, after its Cancel had already
+        // gone to whatever held the controller. Refuse it instead.
+        let _start_gate = if local {
+            match self.start_restart_gate.try_lock() {
+                Ok(gate) => gate,
+                Err(_) if self.upload_in_flight() => bail!(LOCAL_UPLOAD_BUSY_UPLOAD),
+                Err(_) => bail!(LOCAL_UPLOAD_BUSY_RECORDING),
+            }
+        } else {
+            self.start_restart_gate.lock().await
+        };
         if self.state.lock().phase != RecordingPhase::Idle || self.active.lock().is_some() {
+            if local {
+                bail!(LOCAL_UPLOAD_BUSY_RECORDING);
+            }
             bail!("finish the current recording before recovering another one");
         }
         if self.upload_in_flight() {
+            if local {
+                bail!(LOCAL_UPLOAD_BUSY_UPLOAD);
+            }
             bail!("another upload is already in progress");
         }
 
-        let metadata = tokio::fs::symlink_metadata(&file_path)
-            .await
-            .with_context(|| format!("read recoverable recording {}", file_path.display()))?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            bail!("recoverable recording must be a regular file");
-        }
         let bytes = metadata.len();
-        // The file is `<recordingId>.mp4`: the take this upload stands in
-        // for. Reported as `recovered_from` so a recovered upload can be
-        // tied back to the attempt it replaces; otherwise a recovery looks
-        // like an abandoned take because nothing links the ids.
-        let recovered_from = recovered_recording_id(&file_path);
+        // A recovery's file is `<recordingId>.mp4`: the take this upload
+        // stands in for. Reported as `recovered_from` so a recovered upload
+        // can be tied back to the attempt it replaces; otherwise a recovery
+        // looks like an abandoned take because nothing links the ids. A local
+        // take reports its folder id the same way.
+        let source_id = match &kind {
+            DiskUpload::Recovery => recovered_recording_id(&file_path),
+            DiskUpload::LocalTake { take_id, .. } => Some(take_id.clone()),
+        };
         let upload_id = new_recording_id();
         let upload_id_for_report = upload_id.clone();
         self.set_phase(app, RecordingPhase::Uploading, Some(upload_id.clone()));
         self.state.lock().bytes_written = Some(bytes);
 
+        let (name, cleanup) = match &kind {
+            DiskUpload::Recovery => (None, true),
+            DiskUpload::LocalTake { name, .. } => (name.clone(), false),
+        };
+        // Cancel must work from the first click, including while `/initiate`
+        // is still pending or retrying: the uploader's own cancel does not
+        // exist yet, so install a stand-in that ends the start below. Cancel
+        // takes it under the same lock the real one is installed with.
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_wake = Arc::new(tokio::sync::Notify::new());
+        {
+            let cancelled = cancelled.clone();
+            let cancel_wake = cancel_wake.clone();
+            *self.upload_cancel.lock() = Some(Arc::new(move || {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                cancel_wake.notify_one();
+            }));
+        }
+        if let DiskUpload::LocalTake {
+            take_id,
+            cancel_requested,
+            ..
+        } = &kind
+        {
+            *self.local_take_upload.lock() = Some(take_id.clone());
+            // Cancel clicked before this upload owned the controller.
+            if cancel_requested.load(std::sync::atomic::Ordering::SeqCst) {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                cancel_wake.notify_one();
+            }
+        }
         let result = async {
-            let uploader = StreamingUploader::start(
+            let start = StreamingUploader::start_finished_file(
                 app,
                 self.api_base.clone(),
                 bearer,
                 upload_id,
                 file_path,
-                None,
-                None,
-                true,
-            )
-            .await
-            .map_err(|err| {
-                // Offline: say so plainly and keep the file, so Recover works
-                // once the connection is back. Anything else keeps its chain.
+                name,
+                cleanup,
+            );
+            // Dropping a pending start leaves at most an initiated session
+            // with no video row, which the server's session TTL removes.
+            let started = tokio::select! {
+                started = start => started,
+                _ = cancel_wake.notified() => {
+                    return Err(anyhow::Error::new(crate::upload::UploadCancelled)
+                        .context("upload from disk cancelled before it started"));
+                }
+            };
+            let uploader = started.map_err(|err| {
+                // Offline: say so plainly and keep the file, so the user can
+                // try again once the connection is back. Anything else keeps
+                // its chain.
                 if crate::api_error::is_offline(&err) {
                     anyhow::Error::new(crate::capture::failure::CaptureFailure::new(
                         "offline",
-                        crate::capture::failure::OFFLINE_RECOVER,
+                        if local {
+                            crate::capture::failure::OFFLINE_START
+                        } else {
+                            crate::capture::failure::OFFLINE_RECOVER
+                        },
                     ))
+                } else if local {
+                    err.context("start local recording upload")
                 } else {
                     err.context("start recovery upload")
                 }
             })?;
-            *self.upload_cancel.lock() = Some(uploader.cancel.clone());
+            {
+                // Install the real cancel unless Cancel already took the
+                // stand-in between the start finishing and this line; then
+                // abort the session that start opened instead of uploading.
+                let mut slot = self.upload_cancel.lock();
+                if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                    drop(slot);
+                    let _ = (uploader.abort)().await;
+                    return Err(anyhow::Error::new(crate::upload::UploadCancelled)
+                        .context("upload from disk cancelled before it started"));
+                }
+                *slot = Some(uploader.cancel.clone());
+            }
             let handle = (uploader.finish)();
             match handle.await {
-                Ok(result) => result.context("finish recovery upload"),
-                Err(err) => Err(anyhow!("recovery upload task failed: {err:#}")),
+                Ok(result) => result.context("finish upload from disk"),
+                Err(err) => Err(anyhow!("upload task failed: {err:#}")),
             }
         }
         .await;
 
         *self.upload_cancel.lock() = None;
+        *self.local_take_upload.lock() = None;
+        let (ok_event, failed_event, stage, default_reason, measure) = if local {
+            (
+                crate::telemetry::LOCAL_TAKE_UPLOADED,
+                crate::telemetry::LOCAL_TAKE_UPLOAD_FAILED,
+                "local_upload",
+                "local_upload_failed",
+                "local_take_id",
+            )
+        } else {
+            (
+                crate::telemetry::RECORDING_RECOVERED,
+                crate::telemetry::RECORDING_RECOVERY_FAILED,
+                "recovery",
+                "recovery_upload_failed",
+                "recovered_from",
+            )
+        };
         match &result {
             Ok(share) => {
                 *self.last_share_link.lock() = Some(share.clone());
                 surface_share_link(app, share);
                 crate::telemetry::send(
                     app,
-                    crate::telemetry::Event::new(crate::telemetry::RECORDING_RECOVERED)
+                    crate::telemetry::Event::new(ok_event)
                         .recording(&upload_id_for_report)
-                        .stage("recovery")
-                        .measure("recovered_from", recovered_from.clone()),
+                        .stage(stage)
+                        .measure(measure, source_id.clone()),
                 );
             }
-            // A recovery the user cancelled is not a failed one. The only
+            // An upload the user cancelled is not a failed one. The only
             // way to abort it is `cancel()`, which already sent
             // `recording_cancelled` (user_discarded) for this upload id, so
             // nothing more is sent here.
             Err(err) if crate::upload::is_upload_cancelled(err) => {}
             Err(err) => {
-                let (_, reason) = crate::telemetry::classify(err, "recovery_upload_failed");
+                let (_, reason) = crate::telemetry::classify(err, default_reason);
                 crate::telemetry::send(
                     app,
-                    crate::telemetry::Event::new(crate::telemetry::RECORDING_RECOVERY_FAILED)
+                    crate::telemetry::Event::new(failed_event)
                         .recording(&upload_id_for_report)
-                        .stage("recovery")
+                        .stage(stage)
                         .reason(reason)
-                        .failure_detail(err, Some("recovery"))
+                        .failure_detail(err, Some(stage))
                         .api_host(&self.api_base)
-                        .measure("recovered_from", recovered_from.clone()),
+                        .measure(measure, source_id.clone()),
                 );
             }
         }
@@ -1763,6 +1921,19 @@ impl RecordingController {
         }
         crate::recording_files::remove_local_recording_artifacts(file_path).await?;
         Ok(())
+    }
+
+    /// Cancels this Local take's Upload to Clipy, and nothing else: a no-op
+    /// unless that take's upload is the one running.
+    pub async fn cancel_local_take_upload<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        take_id: &str,
+    ) -> Result<()> {
+        if self.local_take_upload.lock().as_deref() != Some(take_id) {
+            return Ok(());
+        }
+        self.cancel(app).await
     }
 
     pub async fn cancel<R: Runtime>(&self, app: &AppHandle<R>) -> Result<()> {

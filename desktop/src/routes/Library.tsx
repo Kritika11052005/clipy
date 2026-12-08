@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useFormatter, useTranslations } from "use-intl";
 import { ClipyMark } from "../components/ClipyWordmark";
 import { LocalGenerate } from "../components/LocalGenerate";
+import { UploadToClipy } from "../components/UploadToClipy";
 import { Icon, type IconName } from "../components/recorder/ui";
 import {
   exportLocalRecordingZip,
@@ -487,6 +488,7 @@ function RecordingRow({
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[status]}`} aria-hidden />
           <span className="truncate text-[13px] font-semibold">{row.title ?? time}</span>
           {row.kept && <Icon name="starFilled" size={12} className="shrink-0 text-spark-500" />}
+          {row.cloud && <Icon name="cloudUpload" size={12} className="shrink-0 text-flash-600" />}
         </div>
         <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-ink-secondary">
           {row.preview ?? (status === "ready" ? t("transcript.empty") : t(`status.${status}`))}
@@ -587,6 +589,7 @@ type Toast = { name: string; path: string } | { error: string };
 function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChanged: () => void }) {
   const t = useTranslations("desktop.library");
   const tLocal = useTranslations("desktop.local");
+  const tc = useTranslations("desktop.cloudUpload");
   const format = useFormatter();
   const { recording, missing } = useRecording(row);
   // The take's folder can be selected before its MP4 exists (while it is
@@ -835,6 +838,21 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           <TranscriptLines lines={lines} active={activeLine} onSeek={seek} empty={done ? t("transcript.empty") : t("transcript.pending")} />
         </section>
         <aside className="space-y-4">
+          {!LOCAL_EDITION && (
+            <InfoCard icon="cloudUpload" title={tc("title")}>
+              <p>{tc("body", { device: deviceName })}</p>
+              <div className="mt-3">
+                <UploadToClipy
+                  id={row.id}
+                  cloud={row.cloud}
+                  uploading={row.uploading}
+                  sealed={row.sealed}
+                  videoBytes={row.videoBytes}
+                  onUploaded={onChanged}
+                />
+              </div>
+            </InfoCard>
+          )}
           <InfoCard icon="sparkle" title={t("agent.title")}>
             <p>{t("agent.body", { device: deviceName })}</p>
             {row.arecPath && (

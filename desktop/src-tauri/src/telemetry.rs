@@ -26,6 +26,9 @@ pub const RECORDING_CANCELLED: &str = "recording_cancelled";
 pub const RECORDING_ABANDONED: &str = "recording_abandoned";
 pub const RECORDING_RECOVERED: &str = "recording_recovered";
 pub const RECORDING_RECOVERY_FAILED: &str = "recording_recovery_failed";
+/// A Local recording the user sent to Clipy from the app (Upload to Clipy).
+pub const LOCAL_TAKE_UPLOADED: &str = "local_take_uploaded";
+pub const LOCAL_TAKE_UPLOAD_FAILED: &str = "local_take_upload_failed";
 /// Periodic resource sample during a take (`recording_health.rs`).
 pub const RECORDING_HEALTH: &str = "recording_health";
 

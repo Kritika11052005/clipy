@@ -22,7 +22,13 @@ const MAX_STEM_CHARS: usize = 80;
 /// Files that only mean something to Clipy on this machine: markers for
 /// retention and who started the take. Leaving them out keeps an imported
 /// copy from inheriting "kept" or "agent take" by accident.
-const INTERNAL_FILES: [&str; 4] = ["keep", super::AGENT_TAKE, super::TALK_TAKE, ".DS_Store"];
+const INTERNAL_FILES: [&str; 5] = [
+    "keep",
+    super::AGENT_TAKE,
+    super::TALK_TAKE,
+    "cloud.json",
+    ".DS_Store",
+];
 
 /// Turns a suggested name (a title and a date from the page) into a stem
 /// that is safe on macOS and Windows: no path separators, no characters

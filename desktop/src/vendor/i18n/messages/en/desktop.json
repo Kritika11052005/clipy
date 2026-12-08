@@ -144,7 +144,14 @@
       "cameraPermissionLinux": "Clipy can't open the camera. Make sure your user can use video devices (on most systems, the \"video\" group), then try again.",
       "cameraBusyLinux": "The camera is in use by another app. Close it there, then try again.",
       "talkKeyUnsupportedLinux": "Use one key on its own: Ctrl, Right Ctrl, Right Shift or F1 to F20. Letter keys would type while held, Alt opens the app's menu when you let go, and the Super key belongs to your desktop's shortcuts.",
-      "dictationMicUnavailableLinux": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings, and that it is not muted in your sound settings."
+      "dictationMicUnavailableLinux": "The microphone could not be opened. Check the microphone chosen in Clipy's recording settings, and that it is not muted in your sound settings.",
+      "localUploadBusyRecording": "Finish the current recording first, then upload this one.",
+      "localUploadBusyUpload": "Another upload is still running. Try again when it finishes.",
+      "localUploadMissingVideo": "This recording's video file is missing, so there is nothing to upload.",
+      "localUploadNotSealed": "Stop the recording first, then upload it.",
+      "localUploadSignIn": "Sign in to Clipy to upload this recording.",
+      "localUploadCancelled": "Upload cancelled.",
+      "localUploadFailed": "The upload did not finish. Check your connection and try again."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Choose in the system dialog"
@@ -1986,5 +1993,20 @@
   },
   "cursorTrail": {
     "offCapture": "This screen is not being recorded. Clipy is recording another display."
+  },
+  "cloudUpload": {
+    "upload": "Upload to Clipy",
+    "uploading": "Uploading… {percent}%",
+    "uploadingIndeterminate": "Uploading…",
+    "cancel": "Cancel",
+    "copyLink": "Copy link",
+    "copied": "Link copied",
+    "open": "Open on Clipy",
+    "openShort": "Open",
+    "uploaded": "On Clipy",
+    "notSealed": "Available once the recording has finished saving.",
+    "hint": "Adds this recording to your Clipy library and copies a share link. The copy on this {device} stays.",
+    "title": "Share a link",
+    "body": "Adds this recording to your Clipy library with a share link. Anyone with the link can watch, no signup needed. Clipy transcribes it, writes a summary and picks the key moments. The video and its click and pointer data go to Clipy; the copy on this {device} stays as it is."
   }
 }

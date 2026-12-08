@@ -42,6 +42,10 @@ pub struct LocalRecordingDto {
     transcript_gaps: Vec<String>,
     frames: Vec<FrameDto>,
     click_count: usize,
+    /// Stop sealed the video (see `library::sealed`): it can be uploaded.
+    sealed: bool,
+    /// Size of `recording.mp4`, for upload progress.
+    video_bytes: u64,
 }
 
 pub(super) fn read_json(path: &Path) -> Value {
@@ -126,6 +130,10 @@ pub(crate) fn read_in_dir(dir: &Path, id: &str) -> Result<LocalRecordingDto> {
         transcript_gaps,
         frames,
         click_count,
+        sealed: super::library::sealed(dir),
+        video_bytes: std::fs::metadata(dir.join("recording.mp4"))
+            .map(|m| m.len())
+            .unwrap_or(0),
     })
 }
 

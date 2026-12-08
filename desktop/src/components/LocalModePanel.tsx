@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useFormatter, useTranslations } from "use-intl";
 import { byPlatform, deviceName, isWindows } from "../lib/platform";
 import { LOCAL_EDITION } from "../lib/edition";
-import { onLocalRecordingRenamed, renameLocalRecording } from "../lib/bridge";
+import { onLocalRecordingRenamed, renameLocalRecording, type LocalCloudCopyDto } from "../lib/bridge";
+import { UploadToClipy } from "./UploadToClipy";
 
 type LocalRecording = {
   id: string;
@@ -20,6 +21,10 @@ type LocalRecording = {
   title?: string | null;
   /** Ready, but its transcript can be made again now: offer Retry. */
   transcript_retry?: boolean;
+  /** Where it lives on Clipy after Upload to Clipy. Official app only. */
+  cloud?: LocalCloudCopyDto | null;
+  /** Being uploaded to Clipy right now. Official app only. */
+  uploading?: boolean;
 };
 
 /** `list_local_recordings`: `retention_days` is 0 when nothing expires. */
@@ -268,6 +273,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
         <div className="mt-2 flex flex-wrap items-center gap-3">
           {row.arec_path && <button type="button" className="rounded-sm bg-row-hover px-2 py-1 font-semibold text-ink-text" onClick={() => void copyPath(row.arec_path!)}>{copiedPath === row.arec_path ? t("pathCopied") : t("copyArecPath")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
+          {row.stage === "ready" && signedIn && <UploadToClipy id={row.id} cloud={row.cloud} uploading={row.uploading} variant="link" />}
           <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{t(byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" }))}</button>
           {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
           {(row.stage === "failed" || row.transcript_retry) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}

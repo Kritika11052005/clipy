@@ -144,7 +144,14 @@
       "cameraPermissionLinux": "Clipy 无法打开摄像头。请确认你的用户可以使用视频设备（在大多数系统上为“video”组），然后重试。",
       "cameraBusyLinux": "摄像头正被另一个应用使用。请在该应用中关闭摄像头，然后重试。",
       "talkKeyUnsupportedLinux": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Super 键属于你桌面的快捷键。",
-      "dictationMicUnavailableLinux": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认它未在声音设置中静音。"
+      "dictationMicUnavailableLinux": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认它未在声音设置中静音。",
+      "localUploadBusyRecording": "请先完成当前录制，再上传这一个。",
+      "localUploadBusyUpload": "另一个上传仍在进行。请等它完成后再试。",
+      "localUploadMissingVideo": "找不到此录制的视频文件，因此没有可上传的内容。",
+      "localUploadNotSealed": "请先停止录制，再上传。",
+      "localUploadSignIn": "登录 Clipy 后即可上传此录制。",
+      "localUploadCancelled": "已取消上传。",
+      "localUploadFailed": "上传未完成。请检查网络连接后重试。"
     },
     "sources": {
       "chooseInSystemDialogLinux": "在系统对话框中选择"
@@ -1374,5 +1381,20 @@
       "savePdf": "另存为 PDF…",
       "disclosure": "会把转录文本、关键时刻说明和被点击元素的标签发送给 Clipy 来撰写文档。视频和截图保留在这台{device}上，文档保存在录屏旁边。"
     }
+  },
+  "cloudUpload": {
+    "upload": "上传到 Clipy",
+    "uploading": "正在上传… {percent}%",
+    "uploadingIndeterminate": "正在上传…",
+    "cancel": "取消",
+    "copyLink": "复制链接",
+    "copied": "链接已复制",
+    "open": "在 Clipy 中打开",
+    "openShort": "打开",
+    "uploaded": "已在 Clipy",
+    "notSealed": "录制保存完成后可用。",
+    "hint": "将此录制添加到你的 Clipy 资料库并复制分享链接。此{device}上的副本会保留。",
+    "title": "分享链接",
+    "body": "将此录制连同分享链接添加到你的 Clipy 资料库。任何拿到链接的人无需注册即可观看。Clipy 会生成转写、摘要并挑选关键时刻。视频及其点击和指针数据会发送到 Clipy；此{device}上的副本保持不变。"
   }
 }

@@ -645,6 +645,10 @@ export interface LocalRecordingProgressDto {
   /** A ready take whose transcript can be made again once a setting is
    * fixed (the speech model was not downloaded yet): offer Retry. */
   transcript_retry?: boolean;
+  /** Where this take lives on Clipy after Upload to Clipy. Official app only. */
+  cloud?: LocalCloudCopyDto | null;
+  /** This take is being uploaded to Clipy right now. Official app only. */
+  uploading?: boolean;
 }
 
 export function onLocalRecordingProgress(
@@ -2257,6 +2261,14 @@ export interface LocalRecordingDto {
   transcriptGaps: string[];
   frames: LocalFrameDto[];
   clickCount: number;
+  /** Stop sealed the video; until then it cannot be uploaded or saved. */
+  sealed?: boolean;
+  /** Size of the MP4, for upload progress. */
+  videoBytes?: number;
+  /** The Clipy link after Upload to Clipy (official app only). */
+  cloud?: LocalCloudCopyDto | null;
+  /** Being uploaded to Clipy right now, from any window. */
+  uploading?: boolean;
 }
 
 export function readLocalRecording(id: string): Promise<LocalRecordingDto> {
@@ -2310,6 +2322,50 @@ export interface LocalLibraryRowDto {
   /** A ready take whose transcript can be made again (see
    * `LocalRecordingProgressDto.transcript_retry`): offer Retry. */
   transcriptRetry?: boolean;
+  /** Size of the MP4, for upload progress. */
+  videoBytes?: number;
+  /** The Clipy link after Upload to Clipy (official app only). */
+  cloud?: LocalCloudCopyDto | null;
+  /** Being uploaded to Clipy right now, from any window. */
+  uploading?: boolean;
+}
+
+/** Where a Local recording lives on Clipy after Upload to Clipy (`cloud.json`). */
+export interface LocalCloudCopyDto {
+  publicId: string;
+  url: string;
+  uploadedAtMs: number;
+}
+
+/** Sent to every window when an Upload to Clipy ends. */
+export interface LocalRecordingUploadedDto {
+  id: string;
+  cloud: LocalCloudCopyDto | null;
+  error: string | null;
+}
+
+/**
+ * Sends a finished Local recording to the user's Clipy library and resolves
+ * with its link. The local copy stays as it is. A take uploaded before
+ * resolves at once with the link it already has.
+ */
+export function uploadLocalRecording(id: string): Promise<LocalCloudCopyDto> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<LocalCloudCopyDto>("upload_local_recording", { id });
+}
+
+export function cancelLocalRecordingUpload(id: string): Promise<void> {
+  if (LOCAL_EDITION) return Promise.resolve();
+  return invoke<void>("cancel_local_recording_upload", { id });
+}
+
+export function onLocalRecordingUploaded(
+  handler: (payload: LocalRecordingUploadedDto) => void,
+): Promise<UnlistenFn> {
+  if (LOCAL_EDITION) return Promise.resolve(() => {});
+  return listenIfAvailable<LocalRecordingUploadedDto>("local-recording-uploaded", (event) =>
+    handler(event.payload),
+  );
 }
 
 export interface SavedFileDto {

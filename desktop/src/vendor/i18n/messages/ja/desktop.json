@@ -144,7 +144,14 @@
       "cameraPermissionLinux": "Clipy がカメラを開けません。お使いのユーザーがビデオ デバイスを使用できること（ほとんどのシステムでは「video」グループ）を確認してから、もう一度お試しください。",
       "cameraBusyLinux": "カメラは別のアプリで使用中です。そのアプリでカメラを閉じてから、もう一度お試しください。",
       "talkKeyUnsupportedLinux": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Super キーはデスクトップのショートカットに使われます。",
-      "dictationMicUnavailableLinux": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、サウンド設定でミュートになっていないかを確認してください。"
+      "dictationMicUnavailableLinux": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、サウンド設定でミュートになっていないかを確認してください。",
+      "localUploadBusyRecording": "まず現在の録画を終えてから、この録画をアップロードしてください。",
+      "localUploadBusyUpload": "別のアップロードが実行中です。終わってからもう一度お試しください。",
+      "localUploadMissingVideo": "この録画の動画ファイルが見つからないため、アップロードできるものがありません。",
+      "localUploadNotSealed": "先に録画を停止してから、アップロードしてください。",
+      "localUploadSignIn": "この録画をアップロードするには Clipy にサインインしてください。",
+      "localUploadCancelled": "アップロードをキャンセルしました。",
+      "localUploadFailed": "アップロードが完了しませんでした。接続を確認して、もう一度お試しください。"
     },
     "sources": {
       "chooseInSystemDialogLinux": "システムのダイアログで選択"
@@ -1374,5 +1381,20 @@
       "savePdf": "PDF として保存…",
       "disclosure": "ドキュメントを作成するため、文字起こし、キーモーメントの説明、クリックした要素のラベルを Clipy に送信します。動画とスクリーンショットはこの{device}に残り、ドキュメントは録画の隣に保存されます。"
     }
+  },
+  "cloudUpload": {
+    "upload": "Clipy にアップロード",
+    "uploading": "アップロード中… {percent}%",
+    "uploadingIndeterminate": "アップロード中…",
+    "cancel": "キャンセル",
+    "copyLink": "リンクをコピー",
+    "copied": "リンクをコピーしました",
+    "open": "Clipy で開く",
+    "openShort": "開く",
+    "uploaded": "Clipy にあります",
+    "notSealed": "録画の保存が終わると使えます。",
+    "hint": "この録画を Clipy ライブラリに追加し、共有リンクをコピーします。この {device} のコピーはそのまま残ります。",
+    "title": "リンクで共有",
+    "body": "この録画を共有リンク付きで Clipy ライブラリに追加します。リンクを知っている人なら登録なしで視聴できます。Clipy が文字起こし、要約、主要な場面の抽出を行います。動画とそのクリック・ポインターのデータは Clipy に送られ、この {device} のコピーはそのまま残ります。"
   }
 }

@@ -7,7 +7,8 @@
 //!
 //! The list reuses the panel's sweep (`list_local_recordings`), so expiry and
 //! the interrupted-take rule stay in one place, and adds only what a row
-//! shows. Nothing here uploads anything.
+//! shows. Nothing here uploads anything by itself; Upload to Clipy
+//! (`cloud_upload.rs`, official app only) runs only when the user asks.
 
 use super::export;
 use anyhow::{bail, Context, Result};
@@ -58,6 +59,8 @@ pub struct LibraryRow {
     /// A ready take whose transcript can be made again once a setting is
     /// fixed (`Status::transcript_retry`): the page offers Retry.
     transcript_retry: bool,
+    /// Size of `recording.mp4`, for upload progress.
+    video_bytes: u64,
 }
 
 fn read_json(path: &Path) -> Value {
@@ -207,7 +210,9 @@ fn row(status: super::Status) -> LibraryRow {
         .title
         .map(|t| super::one_line(&t))
         .filter(|t| !t.is_empty());
+    let video_bytes = std::fs::metadata(&video).map(|m| m.len()).unwrap_or(0);
     LibraryRow {
+        video_bytes,
         duration_ms: read_json(&dir.join("metadata.json"))["duration_ms"]
             .as_u64()
             .unwrap_or(0),

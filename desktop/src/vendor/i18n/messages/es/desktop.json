@@ -144,7 +144,14 @@
       "cameraPermissionLinux": "Clipy no puede abrir la cámara. Asegúrate de que tu usuario pueda usar dispositivos de video (en la mayoría de los sistemas, el grupo “video”) e inténtalo de nuevo.",
       "cameraBusyLinux": "Otra app está usando la cámara. Ciérrala en esa app e inténtalo de nuevo.",
       "talkKeyUnsupportedLinux": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla Super es para los atajos de tu escritorio.",
-      "dictationMicUnavailableLinux": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que no esté silenciado en la configuración de sonido."
+      "dictationMicUnavailableLinux": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que no esté silenciado en la configuración de sonido.",
+      "localUploadBusyRecording": "Termina primero la grabación actual y luego sube esta.",
+      "localUploadBusyUpload": "Otra subida sigue en curso. Inténtalo de nuevo cuando termine.",
+      "localUploadMissingVideo": "Falta el archivo de vídeo de esta grabación, así que no hay nada que subir.",
+      "localUploadNotSealed": "Detén primero la grabación y luego súbela.",
+      "localUploadSignIn": "Inicia sesión en Clipy para subir esta grabación.",
+      "localUploadCancelled": "Subida cancelada.",
+      "localUploadFailed": "La subida no terminó. Comprueba tu conexión e inténtalo de nuevo."
     },
     "sources": {
       "chooseInSystemDialogLinux": "Elegir en el cuadro de diálogo del sistema"
@@ -1374,5 +1381,20 @@
       "savePdf": "Guardar como PDF…",
       "disclosure": "Envía la transcripción, los subtítulos de los momentos clave y las etiquetas de los elementos en los que hiciste clic a Clipy para escribir el documento. El video y las capturas de pantalla se quedan en este {device}, y el documento se guarda junto a la grabación."
     }
+  },
+  "cloudUpload": {
+    "upload": "Subir a Clipy",
+    "uploading": "Subiendo… {percent} %",
+    "uploadingIndeterminate": "Subiendo…",
+    "cancel": "Cancelar",
+    "copyLink": "Copiar enlace",
+    "copied": "Enlace copiado",
+    "open": "Abrir en Clipy",
+    "openShort": "Abrir",
+    "uploaded": "En Clipy",
+    "notSealed": "Disponible cuando la grabación termine de guardarse.",
+    "hint": "Añade esta grabación a tu biblioteca de Clipy y copia un enlace para compartir. La copia en este {device} se queda.",
+    "title": "Compartir un enlace",
+    "body": "Añade esta grabación a tu biblioteca de Clipy con un enlace para compartir. Cualquiera con el enlace puede verla sin registrarse. Clipy la transcribe, escribe un resumen y elige los momentos clave. El vídeo y sus datos de clics y puntero se envían a Clipy; la copia en este {device} se queda como está."
   }
 }

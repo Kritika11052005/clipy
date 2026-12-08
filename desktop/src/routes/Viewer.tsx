@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import { MeetingPanel, useMeeting } from "../components/MeetingPanel";
+import { UploadToClipy } from "../components/UploadToClipy";
 import { Icon } from "../components/recorder/ui";
 import { followSystemLook } from "../lib/recorderLook";
 import { byPlatform, deviceName } from "../lib/platform";
@@ -538,6 +539,13 @@ export default function Viewer() {
             {recording.stage === "failed" ? t("processingFailed") : t("preparing")}
           </span>
         )}
+        <UploadToClipy
+          id={recording.id}
+          cloud={recording.cloud}
+          uploading={recording.uploading}
+          sealed={recording.sealed}
+          videoBytes={recording.videoBytes}
+        />
         <button type="button" onClick={() => void copyPath()} className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover">
           {copied ? t("copied") : t("copyArecPath")}
         </button>
