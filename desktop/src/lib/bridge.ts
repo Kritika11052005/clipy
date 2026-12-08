@@ -1787,10 +1787,25 @@ export function setTranscriptCleanup(removeFillers: boolean): Promise<Transcript
 }
 
 export interface ClipyTranscriptionDto {
-  /** Official app on Mac and Windows. */
+  /** Official app on Mac, Windows and Linux. */
   supported: boolean;
   /** Recordings saved on this computer are transcribed by Clipy (beta). */
   on: boolean;
+  /**
+   * Windows and Linux: why Clipy cloud is recommended on this PC. `lowEnd`
+   * is the hardware rule in `transcription_choice.rs` (under 7 GiB of memory
+   * or under 4 logical processors), where a local speech model is slow.
+   * Absent on the Mac and from older builds.
+   */
+  recommended?: ClipyRecommendationDto | null;
+}
+
+export interface ClipyRecommendationDto {
+  lowEnd: boolean;
+  /** Memory in whole GB, when the system reported it. */
+  memoryGb: number | null;
+  /** Logical processors, when the system reported them. */
+  logicalCpus: number | null;
 }
 
 export function getClipyTranscription(): Promise<ClipyTranscriptionDto> {

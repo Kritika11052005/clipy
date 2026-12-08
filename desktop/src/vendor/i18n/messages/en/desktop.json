@@ -615,6 +615,10 @@
       },
       "fallbackMac": "If it can't be reached, this Mac transcribes instead.",
       "fallbackPc": "If a dictation can't reach it, this {device} transcribes it instead.",
+      "recommended": "Recommended for this {device}",
+      "reasonSlow": "Recommended because this {device} has {memory} GB of memory and {cpus} processor threads, where a speech model runs slowly. Clipy cloud streams your words while you talk.",
+      "reasonSlowUnknown": "Recommended because a speech model runs slowly on this {device}. Clipy cloud streams your words while you talk.",
+      "reasonFast": "Recommended because Clipy cloud streams your words while you talk, so a dictation pastes right after you let go. The speech model below stays as the fallback.",
       "save": "Save",
       "saving": "Saving…",
       "saved": "Saved."
@@ -1036,6 +1040,22 @@
       "record": "Record",
       "notNow": "Not now",
       "accepted": "System audio is on. Choose what to share and press Record; Clipy stops when the {app} call ends."
+    },
+    "localPitch": {
+      "notNow": "Not now",
+      "cards": {
+        "shareTrial": {
+          "title": "Share it as a link",
+          "body": "Sign in to Clipy and any recording can become a link anyone can watch, with no signup to watch. Their AI agent reads the same link.",
+          "cta": "Start free trial",
+          "note": "{days}-day free trial, no card."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, paid once",
+          "body": "One payment, Pro on every device for good.",
+          "cta": "Get lifetime"
+        }
+      }
     }
   },
   "notes": {
@@ -1891,5 +1911,8 @@
     "where": "Spelled your way from now on.",
     "undo": "Undo",
     "close": "Close"
+  },
+  "cursorTrail": {
+    "offCapture": "This screen is not being recorded. Clipy is recording another display."
   }
 }

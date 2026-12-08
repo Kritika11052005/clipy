@@ -1590,12 +1590,38 @@ fn save_talk_live_words(dir: &Path, transcript: &Transcript) {
 const CLOUD_FALLBACK_GAP: &str =
     "0 ms: Cloud transcription could not transcribe this take, so it was transcribed on this Mac instead.";
 
+/// The Clipy session token and API base when "Transcribe with" is Clipy
+/// cloud and someone is signed in (a provider with a key wins over Clipy):
+/// what a streamed dictation needs (`cloud_stream`). Always `None` in Clipy
+/// Local, which has no Clipy cloud choice.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn clipy_cloud_credentials<R: Runtime>(app: &AppHandle<R>) -> Option<(String, String)> {
+    match own_key::chosen(app) {
+        own_key::OwnKey::Ready {
+            config: clipy_local_stt::ProviderConfig::Clipy { token, base_url, .. },
+            ..
+        } => Some((token, base_url)),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn clipy_cloud_credentials<R: Runtime>(_app: &AppHandle<R>) -> Option<(String, String)> {
+    None
+}
+
 /// Whether "Transcribe with" is Clipy cloud (signed in) or a provider with
-/// its key, so a dictation can be transcribed without a local model.
+/// its key, so a dictation can be transcribed without a local model. Clipy
+/// Local on Linux has neither.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn cloud_dictation_ready<R: Runtime>(app: &AppHandle<R>) -> bool {
     matches!(own_key::chosen(app), own_key::OwnKey::Ready { .. })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn cloud_dictation_ready<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    false
 }
 
 /// A dictation with "Transcribe with" set to Clipy cloud or the user's own
@@ -1613,6 +1639,15 @@ pub(crate) fn transcribe_dictation_in_cloud<R: Runtime>(
     };
     let config = own_key::with_keyterms(config, crate::transcription_dictionary::saved_prompt_words());
     Some(clipy_local_stt::transcribe_with_provider(pcm, &config, cancel).map_err(anyhow::Error::from))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn transcribe_dictation_in_cloud<R: Runtime>(
+    _app: &AppHandle<R>,
+    _pcm: &[f32],
+    _cancel: &clipy_local_stt::CancelToken,
+) -> Option<anyhow::Result<clipy_local_stt::Transcript>> {
+    None
 }
 
 /// Whether new recordings are transcribed by a provider or by Clipy

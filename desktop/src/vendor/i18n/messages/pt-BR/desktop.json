@@ -718,6 +718,22 @@
       "confirmTitle": "Sair neste {device}?",
       "confirmBody": "Suas gravações continuam na sua biblioteca. A próxima pessoa que entrar grava na própria conta.",
       "cancel": "Cancelar"
+    },
+    "localPitch": {
+      "notNow": "Agora não",
+      "cards": {
+        "shareTrial": {
+          "title": "Compartilhe como link",
+          "body": "Entre no Clipy e qualquer gravação vira um link que qualquer pessoa pode assistir, sem cadastro para assistir. O agente de IA dela lê o mesmo link.",
+          "cta": "Começar teste grátis",
+          "note": "Teste grátis de {days} dias, sem cartão."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, pagamento único",
+          "body": "Um pagamento, Pro em todos os dispositivos para sempre.",
+          "cta": "Garantir vitalício"
+        }
+      }
     }
   },
   "notes": {
@@ -1294,5 +1310,8 @@
       "crop": "Arraste a área que quer manter. O corte é aplicado quando você copia ou envia.",
       "cut": "Arraste para baixo pelas linhas ou para o lado pelas colunas para tirar essa faixa e juntar o resto quando você copiar ou enviar. Clique em uma faixa para mantê-la, afinal."
     }
+  },
+  "cursorTrail": {
+    "offCapture": "Esta tela não está sendo gravada. O Clipy está gravando outro monitor."
   }
 }

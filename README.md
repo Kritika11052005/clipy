@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-    <a href="https://x.com/clipysupport">X</a>
+    <a href="https://x.com/clipyhq">X</a>
     |
     <a href="https://www.linkedin.com/company/clipyonline/">LinkedIn</a>
     |
@@ -433,7 +433,8 @@ running on your machine with Ollama or LM Studio.
 
 | Choice | What leaves your machine |
 |---|---|
-| No model provider and on-device transcription | Nothing. |
+| No model provider and on-device transcription | Nothing from your recordings. |
+| Opening the Clipy Local app | One request to clipy.online for the offer card on the home screen, in the app's language. It carries no recording, account, cookie or device ID; like any web request, it shows your IP address. |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |

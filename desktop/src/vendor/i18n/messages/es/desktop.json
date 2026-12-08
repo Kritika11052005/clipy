@@ -718,6 +718,22 @@
       "confirmTitle": "¿Cerrar sesión en este {device}?",
       "confirmBody": "Tus grabaciones se quedan en tu biblioteca. La próxima persona que inicie sesión grabará en su propia cuenta.",
       "cancel": "Cancelar"
+    },
+    "localPitch": {
+      "notNow": "Ahora no",
+      "cards": {
+        "shareTrial": {
+          "title": "Compártelo como enlace",
+          "body": "Inicia sesión en Clipy y cualquier grabación puede convertirse en un enlace que cualquiera puede ver, sin registrarse para verlo. Su agente de IA lee el mismo enlace.",
+          "cta": "Empezar prueba gratis",
+          "note": "Prueba gratis de {days} días, sin tarjeta."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, un solo pago",
+          "body": "Un pago, Pro en todos tus dispositivos para siempre.",
+          "cta": "Obtener de por vida"
+        }
+      }
     }
   },
   "notes": {
@@ -1294,5 +1310,8 @@
       "crop": "Arrastra el área que quieres conservar. El recorte se aplica al copiar o subir.",
       "cut": "Arrastra hacia abajo por las filas o hacia los lados por las columnas para quitar esa franja y unir el resto al copiar o subir. Haz clic en una franja para conservarla."
     }
+  },
+  "cursorTrail": {
+    "offCapture": "Esta pantalla no se está grabando. Clipy está grabando otra pantalla."
   }
 }
