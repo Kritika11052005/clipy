@@ -2290,6 +2290,41 @@ export function exportLocalRecordingZip(id: string, name: string): Promise<Saved
   return invoke<SavedFileDto | null>("export_local_recording_zip", { id, name });
 }
 
+/** Document types Generate offers for a local recording (no Slack or email: both need a watch link). */
+export const LOCAL_DOC_TYPES = ["sop", "how_to_guide", "bug_report", "qa_steps", "pr_description", "code_doc"] as const;
+export type LocalDocType = (typeof LOCAL_DOC_TYPES)[number];
+
+export interface LocalDocumentDto {
+  docType: LocalDocType;
+  markdown: string;
+  /** Sanitized HTML; images keep their `frames/<name>.jpg` path, relative to the recording. */
+  html: string;
+  generatedAtMs: number;
+}
+
+/** Sends the transcript, moment captions and click labels to Clipy and saves the result beside the recording. */
+export function generateLocalDocument(id: string, docType: LocalDocType): Promise<LocalDocumentDto> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<LocalDocumentDto>("generate_local_document", { id, docType });
+}
+
+export function readLocalDocuments(id: string): Promise<LocalDocumentDto[]> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<LocalDocumentDto[]>("read_local_documents", { id });
+}
+
+/** Save as Word…: `null` when the save dialog was cancelled. */
+export function saveLocalDocumentDocx(id: string, docType: LocalDocType, name: string): Promise<SavedFileDto | null> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<SavedFileDto | null>("save_local_document_docx", { id, docType, name });
+}
+
+/** Opens the print dialog for this window; the page's print styles show only the document. */
+export function printLocalDocument(): Promise<void> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<void>("print_local_document");
+}
+
 /** The library window was asked to show a recording while already open. */
 export function onLocalLibrarySelect(handler: (id: string) => void): Promise<UnlistenFn> {
   return listenIfAvailable<string>("local-library:select", (event) => handler(String(event.payload)));
