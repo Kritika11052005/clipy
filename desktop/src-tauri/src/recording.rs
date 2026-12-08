@@ -334,14 +334,24 @@ impl CaptureCounters {
 #[cfg(target_os = "macos")]
 const FIRST_SOURCE_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const NO_SCREEN_FRAMES: &str = "Clipy could not capture your screen, so the recording was stopped \
      and nothing was uploaded. Open System Settings > Privacy & Security > Screen Recording, \
      make sure Clipy is turned on, then quit and reopen Clipy and try again.";
 
+/// macOS 12: ScreenCaptureKit starts without an error and then sends no
+/// sample buffer at all (every `no_screen_frames` take in PostHog was macOS
+/// 12.7.6 on Intel, with `sck_screen_buffers` 0). The permission advice above
+/// sent people round in circles there, so they get the way that records on
+/// that Mac instead: the Chrome extension or the web recorder.
+#[cfg(any(target_os = "macos", test))]
+const NO_SCREEN_FRAMES_MACOS12: &str = "Clipy stopped this recording and nothing was uploaded. \
+     The Clipy Mac app records the screen on macOS 13 (Ventura) or later. To record this Mac's \
+     screen, use the Clipy Chrome extension or the web recorder at clipy.online.";
+
 /// Window takes: a minimized window, or one on another Space, sends no
 /// frames either, so the permission is not the only likely cause.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const NO_WINDOW_FRAMES: &str = "Clipy could not capture that window, so the recording was stopped \
      and nothing was uploaded. Make sure the window is open and not minimized, and that Clipy is \
      turned on in System Settings > Privacy & Security > Screen Recording, then try again.";
@@ -351,6 +361,21 @@ const NO_WINDOW_FRAMES: &str = "Clipy could not capture that window, so the reco
 const UNREADABLE_SCREEN_FRAMES: &str = "Clipy could not record what your screen sent, so the \
      recording was stopped and nothing was uploaded. Try again, or choose another display or \
      window.";
+
+/// What a take that got no frame at all is told, and the `reason_code` its
+/// `recording_failed` event carries. Below macOS 13 the stream is silent
+/// whatever the source or the permission, so screen and window takes there
+/// both get the macOS 12 guidance (`sck_silent_macos12`).
+#[cfg(any(target_os = "macos", test))]
+fn silent_capture_failure(window: bool, macos_13_or_later: bool) -> (&'static str, &'static str) {
+    if !macos_13_or_later {
+        ("sck_silent_macos12", NO_SCREEN_FRAMES_MACOS12)
+    } else if window {
+        ("no_window_frames", NO_WINDOW_FRAMES)
+    } else {
+        ("no_screen_frames", NO_SCREEN_FRAMES)
+    }
+}
 
 /// Wait until the first source frame reaches the encoder. False on timeout.
 #[cfg(target_os = "macos")]
@@ -1078,7 +1103,14 @@ impl RecordingController {
                     .recording(&recording_id)
                     .stage("setup")
                     .reason(reason)
-                    .maybe_error_name(error_name.as_deref());
+                    .maybe_error_name(error_name.as_deref())
+                    .failure_detail(&err, None);
+                // Only a start that reached for the server names its host.
+                if crate::api_error::refusal_of(&err).is_some()
+                    || crate::api_error::is_offline(&err)
+                {
+                    event = event.api_host(&self.api_base);
+                }
                 for (key, value) in failure.map(|f| f.measures()).unwrap_or_default() {
                     event = event.measure(*key, Some(value.clone()));
                 }
@@ -1254,13 +1286,18 @@ impl RecordingController {
         };
         if let Some((stage, reason)) = capture_failure {
             if active.mode != crate::types::RecordingMode::Local {
-                crate::telemetry::send(
-                    app,
-                    crate::telemetry::Event::new(crate::telemetry::RECORDING_FAILED)
-                        .recording(&recording_id)
-                        .stage(stage)
-                        .reason(reason),
-                );
+                let mut event = crate::telemetry::Event::new(crate::telemetry::RECORDING_FAILED)
+                    .recording(&recording_id)
+                    .stage(stage)
+                    .reason(reason);
+                // Which H.264 encoder the take used and how many timestamps
+                // it had to correct, stashed by the pump before it finished.
+                if let Some(report) = crate::capture_health::capture_health_for(&recording_id) {
+                    for (key, value) in report.encoder_measures() {
+                        event = event.measure(key, Some(value));
+                    }
+                }
+                crate::telemetry::send(app, event);
             }
         }
 
@@ -1690,6 +1727,11 @@ impl RecordingController {
                         .measure("recovered_from", recovered_from.clone()),
                 );
             }
+            // A recovery the user cancelled is not a failed one. The only
+            // way to abort it is `cancel()`, which already sent
+            // `recording_cancelled` (user_discarded) for this upload id, so
+            // nothing more is sent here.
+            Err(err) if crate::upload::is_upload_cancelled(err) => {}
             Err(err) => {
                 let (_, reason) = crate::telemetry::classify(err, "recovery_upload_failed");
                 crate::telemetry::send(
@@ -1698,6 +1740,8 @@ impl RecordingController {
                         .recording(&upload_id_for_report)
                         .stage("recovery")
                         .reason(reason)
+                        .failure_detail(err, Some("recovery"))
+                        .api_host(&self.api_base)
                         .measure("recovered_from", recovered_from.clone()),
                 );
             }
@@ -5021,6 +5065,9 @@ async fn start_capture<R: Runtime>(
                         encoder.rescaled_video_frames(),
                     )
                 }),
+                video_encoder: Some(encoder.video_encoder_name()),
+                video_ts_corrections: Some(encoder.video_ts_corrections()),
+                video_packets_dropped: Some(encoder.video_packets_dropped()),
             },
         );
         encoder.finish().context("Mp4Encoder::finish")?;
@@ -5065,10 +5112,11 @@ async fn start_capture<R: Runtime>(
         }
         let (reason, message) = if capture_counters.rejected_source_frames() > 0 {
             ("screen_frames_unreadable", UNREADABLE_SCREEN_FRAMES)
-        } else if matches!(source, Some(CaptureSourceDto::Window { .. })) {
-            ("no_window_frames", NO_WINDOW_FRAMES)
         } else {
-            ("no_screen_frames", NO_SCREEN_FRAMES)
+            silent_capture_failure(
+                matches!(source, Some(CaptureSourceDto::Window { .. })),
+                cidre::api::macos_available("13.0"),
+            )
         };
         // Nothing reaches `/complete` for this take, so what ScreenCaptureKit
         // sent rides on the `recording_failed` event instead: whether it sent
@@ -7290,6 +7338,9 @@ async fn start_capture<R: Runtime>(
                         .and_then(|stats| stats.lock().ok().map(|stats| stats.clone())),
                 }),
                 screen_capture: None,
+                video_encoder: Some(encoder.video_encoder_name()),
+                video_ts_corrections: Some(encoder.video_ts_corrections()),
+                video_packets_dropped: Some(encoder.video_packets_dropped()),
             },
         );
         encoder.finish().context("Mp4Encoder::finish (Windows)")?;
@@ -11733,6 +11784,44 @@ mod recovery_tests {
         assert!(fresh_mp4.exists(), "a fresh header-only file is hidden, not removed yet");
         assert!(active_mp4.exists(), "the take being recorded is never touched");
         assert!(media_mp4.exists());
+    }
+}
+
+#[cfg(test)]
+mod silent_capture_failure_tests {
+    use super::{
+        silent_capture_failure, NO_SCREEN_FRAMES, NO_SCREEN_FRAMES_MACOS12, NO_WINDOW_FRAMES,
+    };
+
+    #[test]
+    fn macos_12_gets_its_own_reason_and_guidance_for_screen_and_window() {
+        for window in [false, true] {
+            assert_eq!(
+                silent_capture_failure(window, false),
+                ("sck_silent_macos12", NO_SCREEN_FRAMES_MACOS12)
+            );
+        }
+    }
+
+    #[test]
+    fn macos_13_and_later_keep_the_permission_and_window_guidance() {
+        assert_eq!(
+            silent_capture_failure(false, true),
+            ("no_screen_frames", NO_SCREEN_FRAMES)
+        );
+        assert_eq!(
+            silent_capture_failure(true, true),
+            ("no_window_frames", NO_WINDOW_FRAMES)
+        );
+    }
+
+    /// The start-failure banner goes through `i18n::localize_message`, which
+    /// only translates a sentence that is a `native.errors` value word for word.
+    #[test]
+    fn silent_capture_messages_have_a_catalog_code() {
+        for sentence in [NO_SCREEN_FRAMES, NO_SCREEN_FRAMES_MACOS12, NO_WINDOW_FRAMES] {
+            assert!(crate::i18n::has_error_code(sentence), "{sentence}");
+        }
     }
 }
 

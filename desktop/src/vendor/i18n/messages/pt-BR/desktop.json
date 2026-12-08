@@ -61,7 +61,9 @@
       "talkCopiedWhileRecording": "Copiado. Pressione Ctrl+V para colar. Suas palavras não aparecem na tela enquanto você grava e ficam guardadas no Clipy, em Transcribe.",
       "talkKeptWhileRecording": "Suas palavras não aparecem na tela enquanto você grava. Elas ficam guardadas no Clipy, em Transcribe.",
       "clipboardClosedWhileRecording": "O histórico da área de transferência fica fechado enquanto você grava, para que o que você copiou fique fora da gravação.",
-      "dictateNeedsModelLinux": "O Ditado transforma suas palavras em texto neste computador. Baixe um modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo."
+      "dictateNeedsModelLinux": "O Ditado transforma suas palavras em texto neste computador. Baixe um modelo de transcrição em Configurações do Clipy, Transcrição e segure a tecla de novo.",
+      "updateReady": "O Clipy {version} foi baixado. Ele é instalado quando você fecha o Clipy, ou escolha Reiniciar para concluir a atualização no menu do Clipy.",
+      "updateReadyRestart": "O Clipy {version} foi baixado. Para instalar, escolha Reiniciar para concluir a atualização no menu do Clipy."
     },
     "windowTitles": {
       "whatsNew": "Novidades do Clipy",
@@ -97,6 +99,7 @@
       "offlineRecover": "Você está offline. Conecte-se à internet e tente Recuperar de novo.",
       "micUnavailable": "Microfone indisponível. Desative o Microfone para gravar sem ele.",
       "noScreenFrames": "O Clipy não conseguiu capturar a sua tela, então a gravação foi interrompida e nada foi enviado. Abra Ajustes do Sistema > Privacidade e Segurança > Gravação de Tela, confirme que o Clipy está ativado, depois feche e abra o Clipy e tente de novo.",
+      "noScreenFramesMacos12": "O Clipy interrompeu esta gravação e nada foi enviado. O app do Clipy para Mac grava a tela no macOS 13 (Ventura) ou mais recente. Para gravar a tela deste Mac, use a extensão do Clipy para o Chrome ou o gravador web em clipy.online.",
       "noWindowFrames": "O Clipy não conseguiu capturar essa janela, então a gravação foi interrompida e nada foi enviado. Confirme que a janela está aberta e não minimizada e que o Clipy está ativado em Ajustes do Sistema > Privacidade e Segurança > Gravação de Tela, depois tente de novo.",
       "unreadableScreenFrames": "O Clipy não conseguiu gravar o que a sua tela enviou, então a gravação foi interrompida e nada foi enviado. Tente de novo ou escolha outra tela ou janela.",
       "updateWindows": "A gravação de tela precisa do Windows 10 versão 1903 ou posterior. Atualize o Windows em Configurações > Windows Update e tente de novo.",
@@ -148,6 +151,15 @@
     },
     "shortcuts": {
       "toggleRecordingLinux": "Iniciar ou parar uma gravação"
+    },
+    "updateBlocked": {
+      "recording": "Há uma gravação em andamento. Pare-a antes de reiniciar.",
+      "upload": "Um envio ainda está terminando. Tente de novo em instantes.",
+      "talkTake": "O Clipy ainda está colando o que você disse. Tente de novo em instantes.",
+      "localProcessing": "Uma gravação local ainda está sendo processada. Tente de novo quando estiver pronta.",
+      "meetingProcessing": "As notas da reunião ainda estão sendo escritas. Tente de novo quando estiverem prontas.",
+      "modelDownload": "Um modelo de transcrição ainda está sendo baixado. Tente de novo quando terminar.",
+      "noneStaged": "Ainda não há nenhuma atualização pronta para instalar."
     }
   },
   "app": {
@@ -192,7 +204,7 @@
     "delete": "Excluir",
     "sectionLabel": "Gravações locais",
     "openingSignIn": "Abrindo o login…",
-    "signInToRecord": "Entre para gravar localmente",
+    "signInToRecord": "Entre para ter links de compartilhamento",
     "totalOnDevice": "{size} neste {device} · apagadas após {days} dias, a menos que sejam mantidas",
     "totalOnDeviceNever": "{size} neste {device} · nunca são apagadas automaticamente",
     "hidePrevious": "Ocultar gravações anteriores",
@@ -679,6 +691,11 @@
     "change": "Alterar",
     "settings": "Configurações",
     "noWindows": "Nenhuma janela visível disponível. Abra uma janela e tente de novo.",
+    "olderMacos": {
+      "note": "O app do Clipy para Mac grava a tela no macOS 13 (Ventura) ou mais recente. Neste Mac, grave com a extensão do Clipy para o Chrome ou com o gravador web em clipy.online.",
+      "noteLocal": "O {app} grava a tela no macOS 13 (Ventura) ou mais recente.",
+      "getExtension": "Instalar a extensão"
+    },
     "videoStays": "O vídeo fica neste {device}",
     "uploadsWhileRecording": "Envia enquanto você grava e depois entrega um link",
     "open": "Abrir",

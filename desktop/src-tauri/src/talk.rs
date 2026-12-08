@@ -1825,9 +1825,18 @@ mod mac {
             if guard.is_some() {
                 return false;
             }
-            if app.state::<RecordingController>().dto().phase != RecordingPhase::Idle {
+            let recording = app.state::<RecordingController>();
+            if recording.dto().phase != RecordingPhase::Idle {
                 return false;
             }
+            // An update install holds this gate from its busy check through
+            // the relaunch. Holding it while the session is claimed means
+            // either the install sees this take, or this take sees the
+            // install and does not begin. Never wait: this runs on the key
+            // watcher.
+            let Ok(_restart_gate) = recording.start_restart_gate().try_lock() else {
+                return false;
+            };
             // Dictation is started by holding Control, which would otherwise
             // paint Flare over the screen for the whole take.
             crate::commands::FLARE_SUPPRESSED.store(kind == TalkKind::Dictate, Ordering::SeqCst);
@@ -2336,6 +2345,14 @@ mod mac {
         crate::transcription_dictionary::correct_saved_segments(&mut segments);
         let words = crate::local::segments_words(&segments);
         let outcome = crate::dictation::outcome(words, picked.failed);
+        // The chosen dictation style (Formal, Casual...) rewrites the words
+        // through Clipy; Default and any failure keep them as heard.
+        let outcome = match outcome {
+            Outcome::Paste(words) => {
+                Outcome::Paste(crate::dictation_style::apply(app, words, picked.language.as_deref()).await)
+            }
+            other => other,
+        };
         // Counts and milliseconds only, never words.
         tracing::info!(
             source = picked.source,
@@ -2692,9 +2709,18 @@ mod win {
             if guard.is_some() {
                 return false;
             }
-            if app.state::<RecordingController>().dto().phase != RecordingPhase::Idle {
+            let recording = app.state::<RecordingController>();
+            if recording.dto().phase != RecordingPhase::Idle {
                 return false;
             }
+            // An update install holds this gate from its busy check through
+            // the relaunch. Holding it while the session is claimed means
+            // either the install sees this take, or this take sees the
+            // install and does not begin. Never wait: this runs on the key
+            // watcher.
+            let Ok(_restart_gate) = recording.start_restart_gate().try_lock() else {
+                return false;
+            };
             // A Ctrl dictate key would otherwise paint Flare.
             crate::commands::FLARE_SUPPRESSED.store(kind == TalkKind::Dictate, Ordering::SeqCst);
             *guard = Some(Session {
@@ -3172,6 +3198,14 @@ mod win {
         crate::transcription_dictionary::correct_saved_segments(&mut segments);
         let words = crate::local::segments_words(&segments);
         let outcome = crate::dictation::outcome(words, picked.failed);
+        // The chosen dictation style (Formal, Casual...) rewrites the words
+        // through Clipy; Default and any failure keep them as heard.
+        let outcome = match outcome {
+            Outcome::Paste(words) => {
+                Outcome::Paste(crate::dictation_style::apply(app, words, picked.language.as_deref()).await)
+            }
+            other => other,
+        };
         // Counts and milliseconds only, never words.
         tracing::info!(
             source = picked.source,

@@ -118,6 +118,17 @@ struct VideoLane {
     packet: ffmpeg::Packet,
     width: u32,
     height: u32,
+    /// Newest frame PTS sent to the encoder, after `normalize_input_pts`.
+    last_input_pts: Option<i64>,
+    /// DTS of the newest packet the muxer accepted, in the stream time base.
+    last_written_dts: Option<i64>,
+    /// Frame PTS values moved forward because they tied or went backwards.
+    input_pts_corrections: u64,
+    /// Packets whose pts or dts `sanitize_video_ts` had to change.
+    packet_ts_corrections: u64,
+    /// Packets the muxer still refused as invalid, skipped instead of
+    /// failing the take.
+    dropped_packets: u64,
 }
 
 /// Scales a frame of one size into the encoder's size, keeping its aspect
@@ -342,6 +353,17 @@ impl Mp4Encoder {
         self.video.rescaled_frames
     }
 
+    /// Video timestamps corrected so far: frame PTS moved forward before
+    /// encoding, plus packets whose pts or dts were fixed before muxing.
+    pub fn video_ts_corrections(&self) -> u64 {
+        self.video.input_pts_corrections + self.video.packet_ts_corrections
+    }
+
+    /// Video packets the muxer refused as invalid and that were skipped.
+    pub fn video_packets_dropped(&self) -> u64 {
+        self.video.dropped_packets
+    }
+
     pub fn queue_video(&mut self, frame: frame::Video) -> Result<()> {
         if self.finished {
             return Ok(());
@@ -376,8 +398,27 @@ impl Mp4Encoder {
                 last_video_pts_us.saturating_add(self.frame_interval_us),
             );
         }
-        self.video.flush(&mut self.output)?;
-        self.audio.flush(&mut self.output)?;
+        // A failed flush loses at most the tail of its track: every fragment
+        // before it is already on disk. So it never stops the other track's
+        // flush or the trailer, which would cost the last second of both.
+        if let Err(err) = self.video.flush(&mut self.output) {
+            tracing::error!(
+                encoder = self.video.codec_name,
+                "video flush failed; finishing the audio track and the file anyway: {err:#}"
+            );
+        }
+        if let Err(err) = self.audio.flush(&mut self.output) {
+            tracing::error!("audio flush failed; finishing the file anyway: {err:#}");
+        }
+        if self.video_ts_corrections() > 0 || self.video.dropped_packets > 0 {
+            tracing::info!(
+                encoder = self.video.codec_name,
+                input_pts_corrections = self.video.input_pts_corrections,
+                packet_ts_corrections = self.video.packet_ts_corrections,
+                dropped_packets = self.video.dropped_packets,
+                "video timestamps corrected during the take"
+            );
+        }
         if let Err(err) = self.output.write_trailer() {
             if is_fragmented_mp4_trailer_error(err) {
                 tracing::warn!(
@@ -485,12 +526,17 @@ impl VideoLane {
             packet: ffmpeg::Packet::empty(),
             width: cfg.width,
             height: cfg.height,
+            last_input_pts: None,
+            last_written_dts: None,
+            input_pts_corrections: 0,
+            packet_ts_corrections: 0,
+            dropped_packets: 0,
         })
     }
 
     fn queue(&mut self, output: &mut format::context::Output, frame: frame::Video) -> Result<()> {
         let size_matches = frame.width() == self.width && frame.height() == self.height;
-        let frame_to_send = if !size_matches && self.converter.is_some() {
+        let mut frame_to_send = if !size_matches && self.converter.is_some() {
             // The converter and the encoder are fixed at the configured
             // size, so a frame of another size used to fail here, and every
             // frame after it too. Scale it to fit instead.
@@ -514,6 +560,27 @@ impl VideoLane {
             // handing us frames already in the encoder's format.
             frame
         };
+
+        // A frame whose PTS ties or goes behind the previous one (irregular
+        // WGC timing, or the hold-to-stop frame) moves one tick forward, so
+        // the encoder only ever sees strictly increasing timestamps.
+        if let Some(pts) = frame_to_send.pts() {
+            let fixed = normalize_input_pts(pts, self.last_input_pts);
+            if fixed != pts {
+                self.input_pts_corrections += 1;
+                if worth_logging(self.input_pts_corrections) {
+                    tracing::warn!(
+                        encoder = self.codec_name,
+                        pts,
+                        last_pts = ?self.last_input_pts,
+                        corrections = self.input_pts_corrections,
+                        "video frame PTS was not increasing; moved forward"
+                    );
+                }
+                frame_to_send.set_pts(Some(fixed));
+            }
+            self.last_input_pts = Some(fixed);
+        }
 
         self.encoder
             .send_frame(&frame_to_send)
@@ -581,21 +648,64 @@ impl VideoLane {
         Ok(out)
     }
 
+    /// Write every packet the encoder has ready.
+    ///
+    /// Hardware encoders (NVENC, QSV, AMF, Media Foundation) can hand back
+    /// packets whose dts does not increase, or whose pts is behind their dts,
+    /// most of all with irregular capture timing; the MP4 muxer refuses those
+    /// with EINVAL. So every packet's timestamps go through
+    /// `sanitize_video_ts` first, and a packet the muxer still refuses as
+    /// invalid is skipped (the picture recovers at the next keyframe) rather
+    /// than failing the take. Follows Cap's `process_packets` in
+    /// `crates/enc-ffmpeg/src/base.rs`.
     fn drain(&mut self, output: &mut format::context::Output) -> Result<()> {
+        // Encoder emits packets in the encoder's time base; the muxer wants
+        // them in the stream's time base.
+        let stream_time_base = output
+            .stream(self.stream_index)
+            .ok_or_else(|| anyhow!("video stream missing"))?
+            .time_base();
         while self.encoder.receive_packet(&mut self.packet).is_ok() {
             self.packet.set_stream(self.stream_index);
-            // Encoder emits packets in the encoder's time base; the muxer
-            // wants them in the stream's time base.
-            self.packet.rescale_ts(
-                self.time_base,
-                output
-                    .stream(self.stream_index)
-                    .ok_or_else(|| anyhow!("video stream missing"))?
-                    .time_base(),
-            );
-            self.packet
-                .write_interleaved(output)
-                .map_err(|e| anyhow!("video write_interleaved: {e:?}"))?;
+            self.packet.rescale_ts(self.time_base, stream_time_base);
+
+            let (in_pts, in_dts) = (self.packet.pts(), self.packet.dts());
+            let (pts, dts) = sanitize_video_ts(in_pts, in_dts, self.last_written_dts);
+            if in_pts != Some(pts) || in_dts != Some(dts) {
+                self.packet_ts_corrections += 1;
+                if worth_logging(self.packet_ts_corrections) {
+                    tracing::warn!(
+                        encoder = self.codec_name,
+                        pts = ?in_pts,
+                        dts = ?in_dts,
+                        last_dts = ?self.last_written_dts,
+                        fixed_pts = pts,
+                        fixed_dts = dts,
+                        corrections = self.packet_ts_corrections,
+                        "video packet timestamps out of order; corrected"
+                    );
+                }
+                self.packet.set_pts(Some(pts));
+                self.packet.set_dts(Some(dts));
+            }
+
+            match self.packet.write_interleaved(output) {
+                Ok(()) => self.last_written_dts = Some(dts),
+                Err(err) if is_invalid_argument(err) => {
+                    self.dropped_packets += 1;
+                    if worth_logging(self.dropped_packets) {
+                        tracing::warn!(
+                            encoder = self.codec_name,
+                            pts,
+                            dts,
+                            last_dts = ?self.last_written_dts,
+                            dropped = self.dropped_packets,
+                            "muxer refused a video packet; skipped it: {err:?}"
+                        );
+                    }
+                }
+                Err(err) => return Err(anyhow!("video write_interleaved: {err:?}")),
+            }
         }
         Ok(())
     }
@@ -606,6 +716,61 @@ impl VideoLane {
             .map_err(|e| anyhow!("video send_eof: {e:?}"))?;
         self.drain(output)
     }
+}
+
+/// Timestamps for one video packet, in the stream time base, that the MP4
+/// muxer will accept after a packet whose dts was `last_dts`: a missing pts
+/// or dts is taken from the other, dts strictly increases (a tie or a step
+/// back becomes `last_dts + 1`), and pts is never behind dts. Returns
+/// `(pts, dts)`. Same rules as Cap's `process_packets` in
+/// `crates/enc-ffmpeg/src/base.rs`.
+pub(crate) fn sanitize_video_ts(
+    pts: Option<i64>,
+    dts: Option<i64>,
+    last_dts: Option<i64>,
+) -> (i64, i64) {
+    let next_after_last = last_dts.map_or(0, |last| last.saturating_add(1));
+    let (mut pts, mut dts) = match (pts, dts) {
+        (Some(pts), Some(dts)) => (pts, dts),
+        (Some(pts), None) => (pts, pts),
+        (None, Some(dts)) => (dts, dts),
+        (None, None) => (next_after_last, next_after_last),
+    };
+    if last_dts.is_some_and(|last| dts <= last) {
+        dts = next_after_last;
+    }
+    if pts < dts {
+        pts = dts;
+    }
+    (pts, dts)
+}
+
+/// A frame PTS for the encoder after one at `last_pts`: unchanged when it is
+/// ahead, one tick past `last_pts` when it ties or goes back. One tick, not a
+/// frame interval: a larger step would push every following frame into
+/// correction too. Same rule as Cap's `normalize_input_pts` in
+/// `crates/enc-ffmpeg/src/base.rs`.
+pub(crate) fn normalize_input_pts(pts: i64, last_pts: Option<i64>) -> i64 {
+    match last_pts {
+        Some(last) if pts <= last => last.saturating_add(1),
+        _ => pts,
+    }
+}
+
+/// Log the first few of a repeating encoder warning, then only at powers of
+/// two, so a take that corrects every packet does not flood the log.
+fn worth_logging(count: u64) -> bool {
+    count <= 3 || count.is_power_of_two()
+}
+
+/// EINVAL from the muxer: what it returns for a packet with timestamps it
+/// will not accept.
+fn is_invalid_argument(err: ffmpeg::Error) -> bool {
+    matches!(
+        err,
+        ffmpeg::Error::Other { errno }
+            if errno == ffmpeg::error::EINVAL || errno == -ffmpeg::error::EINVAL
+    )
 }
 
 /// H.264 encoders to try for `os` (`std::env::consts::OS`), best first.
@@ -775,6 +940,10 @@ fn open_video_encoder(
     video_encoder.set_bit_rate(cfg.video_bitrate_bps);
     video_encoder.set_max_bit_rate(constrained_vbr_max_bitrate(cfg.video_bitrate_bps));
     video_encoder.set_gop(cfg.fps * 2);
+    // No B-frames on any encoder: a live take gains little from them, and
+    // reordered packets from hardware encoders reach the muxer with dts and
+    // pts the MP4 muxer refuses.
+    video_encoder.set_max_b_frames(0);
 
     let mut options = Dictionary::new();
     for (key, value) in video_encoder_options(name, cfg) {
@@ -1507,6 +1676,154 @@ mod tests {
             bytes.windows(4).any(|w| w == b"moof"),
             "{name} wrote no fragment"
         );
+    }
+
+    #[test]
+    fn sanitize_passes_increasing_timestamps_through() {
+        assert_eq!(sanitize_video_ts(Some(100), Some(100), Some(99)), (100, 100));
+        assert_eq!(sanitize_video_ts(Some(0), Some(0), None), (0, 0));
+        // Reordered but valid: pts ahead of dts.
+        assert_eq!(sanitize_video_ts(Some(300), Some(200), Some(100)), (300, 200));
+    }
+
+    #[test]
+    fn sanitize_moves_a_repeated_dts_forward() {
+        assert_eq!(sanitize_video_ts(Some(100), Some(100), Some(100)), (101, 101));
+        // pts already ahead of the fixed dts stays where it was.
+        assert_eq!(sanitize_video_ts(Some(500), Some(100), Some(100)), (500, 101));
+    }
+
+    #[test]
+    fn sanitize_moves_a_backwards_dts_forward() {
+        assert_eq!(sanitize_video_ts(Some(40), Some(40), Some(100)), (101, 101));
+        assert_eq!(sanitize_video_ts(Some(90), Some(80), Some(100)), (101, 101));
+    }
+
+    #[test]
+    fn sanitize_raises_pts_behind_dts() {
+        assert_eq!(sanitize_video_ts(Some(150), Some(200), Some(100)), (200, 200));
+        assert_eq!(sanitize_video_ts(Some(-5), Some(0), None), (0, 0));
+    }
+
+    #[test]
+    fn sanitize_fills_missing_values() {
+        assert_eq!(sanitize_video_ts(Some(300), None, Some(100)), (300, 300));
+        assert_eq!(sanitize_video_ts(None, Some(300), Some(100)), (300, 300));
+        assert_eq!(sanitize_video_ts(None, None, Some(100)), (101, 101));
+        assert_eq!(sanitize_video_ts(None, None, None), (0, 0));
+        // A filled-in value still has to move past the last dts.
+        assert_eq!(sanitize_video_ts(Some(50), None, Some(100)), (101, 101));
+    }
+
+    #[test]
+    fn sanitized_dts_always_increases() {
+        let packets = [
+            (Some(0), Some(0)),
+            (Some(33), Some(33)),
+            (Some(33), Some(33)),
+            (Some(20), Some(30)),
+            (None, None),
+            (Some(100), None),
+            (None, Some(90)),
+            (Some(i64::MAX), Some(i64::MAX)),
+            (Some(5), Some(5)),
+        ];
+        let mut last = None;
+        for (pts, dts) in packets {
+            let (pts, dts) = sanitize_video_ts(pts, dts, last);
+            assert!(pts >= dts, "pts {pts} < dts {dts}");
+            if let Some(last) = last {
+                assert!(dts > last || last == i64::MAX, "dts {dts} after {last}");
+            }
+            last = Some(dts);
+        }
+    }
+
+    #[test]
+    fn input_pts_ties_and_steps_back_move_one_tick() {
+        assert_eq!(normalize_input_pts(33_333, None), 33_333);
+        assert_eq!(normalize_input_pts(33_333, Some(0)), 33_333);
+        assert_eq!(normalize_input_pts(33_333, Some(33_333)), 33_334);
+        assert_eq!(normalize_input_pts(10, Some(33_333)), 33_334);
+    }
+
+    #[test]
+    fn only_the_muxer_invalid_argument_is_skipped() {
+        assert!(is_invalid_argument(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EINVAL
+        }));
+        assert!(is_invalid_argument(ffmpeg::Error::Other {
+            errno: -ffmpeg::error::EINVAL
+        }));
+        assert!(!is_invalid_argument(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EIO
+        }));
+        assert!(!is_invalid_argument(ffmpeg::Error::Eof));
+    }
+
+    #[test]
+    fn repeated_warnings_are_rate_limited() {
+        let logged: Vec<u64> = (1..=100).filter(|&n| worth_logging(n)).collect();
+        assert_eq!(logged, [1, 2, 3, 4, 8, 16, 32, 64]);
+    }
+
+    /// Every encoder this platform can open is opened with B-frames off.
+    #[test]
+    fn video_encoders_open_without_b_frames() {
+        Mp4Encoder::init_global();
+        let cfg = Config {
+            width: 640,
+            height: 360,
+            fps: 30,
+            video_bitrate_bps: 1_000_000,
+        };
+        let mut opened = 0;
+        for &name in video_encoder_candidates(std::env::consts::OS) {
+            let Some(codec) = encoder::find_by_name(name) else {
+                continue;
+            };
+            let Ok(video) = open_video_encoder(codec, name, &cfg, true) else {
+                continue;
+            };
+            // SAFETY: reading a plain int field of an open codec context.
+            let max_b_frames = unsafe { (*video.as_ptr()).max_b_frames };
+            assert_eq!(max_b_frames, 0, "{name}");
+            opened += 1;
+        }
+        assert!(opened > 0, "no encoder could be opened");
+    }
+
+    /// Frames that repeat or step back in time, as irregular capture timing
+    /// sends them, still make a whole take: no packet is refused, and the
+    /// corrections are counted.
+    #[test]
+    fn repeated_and_backwards_frame_times_still_write_a_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("irregular.mp4");
+        let cfg = Config {
+            width: 640,
+            height: 360,
+            fps: 30,
+            video_bitrate_bps: 1_000_000,
+        };
+        let mut enc = Mp4Encoder::open(&path, cfg).expect("open encoder");
+        let frame_us = VIDEO_TIME_BASE as i64 / 30;
+        for i in 0..90i64 {
+            let pts = match i % 10 {
+                // A repeat of the previous frame's time.
+                4 => (i - 1) * frame_us,
+                // A step back by two frames.
+                7 => (i - 3) * frame_us,
+                _ => i * frame_us,
+            };
+            enc.queue_video(black_nv12_frame(cfg.width, cfg.height, pts))
+                .expect("queue_video");
+        }
+        enc.finish().expect("finish");
+        assert!(enc.video_ts_corrections() >= 18, "{}", enc.video_ts_corrections());
+        assert_eq!(enc.video_packets_dropped(), 0);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"moof"), "no fragment written");
     }
 
     /// CPU each available H.264 encoder uses for ten seconds of moving 1080p

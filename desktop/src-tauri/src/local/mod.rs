@@ -148,6 +148,14 @@ pub struct LocalState {
     cancel: parking_lot::Mutex<Option<(Arc<AtomicBool>, PathBuf)>>,
 }
 
+/// Whether a Local take is being transcribed or processed now. The updater
+/// waits for it: a restart would cut the processing short.
+#[allow(dead_code)]
+pub(crate) fn processing<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<LocalState>()
+        .is_some_and(|state| state.busy.load(Ordering::SeqCst))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default)]
@@ -2605,6 +2613,10 @@ async fn local_edition_moments<R: Runtime>(
     edition::moments(app, dir, transcript, interactions, duration).await
 }
 
+/// A signed-out take's moments, from the on-device rules Clipy Local uses
+/// (gestures, clicks, rests and spoken cues in the transcript). Nothing is
+/// sent anywhere.
+
 /// The server answers 503 when the same request may succeed shortly and 502
 /// when it would fail again; 504 is a gateway timeout. Every attempt spends the
 /// hourly budget, so 401, 429 and the rest are not retried.
@@ -2863,6 +2875,11 @@ pub(crate) fn record_notes_recipient(
 fn evidence_boundary(dir: &Path) -> String {
     edition::read_disclosure(dir).evidence_boundary(DEVICE)
 }
+
+/// Set before anything from the take is sent to Clipy. A take that was ever
+/// sent keeps the account statement, even on a later signed-out Retry.
+
+/// Rewrites the AREC's data statement from `before` to the current one.
 
 fn recording_time(ms: u64) -> String {
     format!(

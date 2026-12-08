@@ -6323,6 +6323,23 @@ pub(crate) fn show_in_dock_enabled(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether this computer's app records the screen: false only on macOS
+/// below 13, where ScreenCaptureKit starts and then sends no frame (every
+/// `no_screen_frames` take on 12.7.6). The recorder shows a note pointing at
+/// the Chrome extension and the web recorder there, before Start. Same check
+/// as the first-frame guard in `recording.rs`.
+#[tauri::command]
+pub fn mac_app_records_screen() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        cidre::api::macos_available("13.0")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 #[tauri::command]
 pub fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
     Ok(AppSettings {

@@ -77,6 +77,29 @@ pub fn brand_text(text: &str) -> String {
     out
 }
 
+/// Whether a signed-out official app may record Local takes. Always true in
+/// the local edition, which has no account.
+pub fn guest_mode() -> bool {
+    {
+        true
+    }
+}
+
+#[tauri::command]
+pub fn set_guest_mode<R: Runtime>(app: AppHandle<R>, guest: bool) {
+    {
+        let _ = (app, guest);
+    }
+}
+
+#[tauri::command]
+pub fn get_distribution<R: Runtime>(app: AppHandle<R>) -> Option<String> {
+    {
+        let _ = app;
+        None
+    }
+}
+
 #[tauri::command]
 pub fn get_edition() -> &'static str {
     if CLOUD {

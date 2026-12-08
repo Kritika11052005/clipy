@@ -1,0 +1,54 @@
+# Turns a v<version> tag into the GitHub release for that version of Clipy.
+# The monorepo's Clipy Local sync pushes the tag once that version of the
+# Clipy app is the live stable release, with the version's release notes as
+# the tag message, so releases here keep the app's version numbers. This
+# repository's own token only; every action pinned to a full commit SHA.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The checkout leaves a lightweight copy of the tag; fetch the
+          # annotated one, whose message is the release notes.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/whats-new.md"
+          node -e '
+            const fs = require("fs");
+            const [version, whatsNew, template] = process.argv.slice(1);
+            const notes = fs.readFileSync(whatsNew, "utf8").trim() || "See https://clipy.online/changelog";
+            const body = fs.readFileSync(template, "utf8").replaceAll("{{VERSION}}", version).replace("{{WHATS_NEW}}", notes);
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/notes.md", body);
+          ' "${TAG#v}" "$RUNNER_TEMP/whats-new.md" .github/release-notes-template.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Clipy ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          else
+            gh release create "$TAG" --title "Clipy ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --latest --verify-tag
+          fi

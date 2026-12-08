@@ -61,7 +61,9 @@
       "talkCopiedWhileRecording": "已复制。按 Ctrl+V 粘贴。录制期间你的文字不会显示在屏幕上，已保存在 Clipy 的 Transcribe 中。",
       "talkKeptWhileRecording": "录制期间你的文字不会显示在屏幕上，已保存在 Clipy 的 Transcribe 中。",
       "clipboardClosedWhileRecording": "录制期间剪贴板历史保持关闭，这样你复制的内容不会出现在录制中。",
-      "dictateNeedsModelLinux": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。"
+      "dictateNeedsModelLinux": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。",
+      "updateReady": "Clipy {version} 已下载。退出 Clipy 时会自动安装，也可以在 Clipy 菜单中选择“重启以完成更新”。",
+      "updateReadyRestart": "Clipy {version} 已下载。请在 Clipy 菜单中选择“重启以完成更新”来安装。"
     },
     "windowTitles": {
       "whatsNew": "Clipy 新功能",
@@ -97,6 +99,7 @@
       "offlineRecover": "你已离线。请连接互联网后再次点击“恢复”。",
       "micUnavailable": "麦克风不可用。关闭麦克风即可在没有麦克风的情况下录制。",
       "noScreenFrames": "Clipy 无法捕获你的屏幕，因此录制已停止，没有上传任何内容。请打开“系统设置 > 隐私与安全性 > 录屏”，确认已为 Clipy 开启，然后退出并重新打开 Clipy 再试一次。",
+      "noScreenFramesMacos12": "Clipy 已停止这段录制，没有上传任何内容。Clipy Mac 应用在 macOS 13 (Ventura) 或更新版本上录制屏幕。要录制这台 Mac 的屏幕，请使用 Clipy Chrome 扩展或 clipy.online 上的网页录制器。",
       "noWindowFrames": "Clipy 无法捕获该窗口，因此录制已停止，没有上传任何内容。请确认窗口已打开且未最小化，并且已在“系统设置 > 隐私与安全性 > 录屏”中为 Clipy 开启，然后重试。",
       "unreadableScreenFrames": "Clipy 无法录制屏幕发送的画面，因此录制已停止，没有上传任何内容。请重试，或选择其他显示器或窗口。",
       "updateWindows": "屏幕录制需要 Windows 10 1903 或更高版本。请在“设置 > Windows 更新”中更新 Windows，然后重试。",
@@ -148,6 +151,15 @@
     },
     "shortcuts": {
       "toggleRecordingLinux": "开始或停止录制"
+    },
+    "updateBlocked": {
+      "recording": "正在录制。请先停止录制再重启。",
+      "upload": "上传仍在完成中。请稍后再试。",
+      "talkTake": "Clipy 仍在粘贴你说的内容。请稍后再试。",
+      "localProcessing": "本地录制仍在处理中。准备好后再试。",
+      "meetingProcessing": "会议笔记仍在生成中。准备好后再试。",
+      "modelDownload": "转录模型仍在下载中。下载完成后再试。",
+      "noneStaged": "目前还没有可安装的更新。"
     }
   },
   "app": {
@@ -192,7 +204,7 @@
     "delete": "删除",
     "sectionLabel": "本地录制",
     "openingSignIn": "正在打开登录…",
-    "signInToRecord": "登录后即可本地录制",
+    "signInToRecord": "登录以获得分享链接",
     "totalOnDevice": "这台 {device} 上共 {size} · 未保留的内容 {days} 天后清除",
     "totalOnDeviceNever": "这台 {device} 上共 {size} · 不会自动清除",
     "hidePrevious": "隐藏以前的录制",
@@ -679,6 +691,11 @@
     "change": "更改",
     "settings": "设置",
     "noWindows": "没有可见的窗口。请打开一个窗口后重试。",
+    "olderMacos": {
+      "note": "Clipy Mac 应用在 macOS 13 (Ventura) 或更新版本上录制屏幕。在这台 Mac 上，请用 Clipy Chrome 扩展或 clipy.online 上的网页录制器录制。",
+      "noteLocal": "{app} 在 macOS 13 (Ventura) 或更新版本上录制屏幕。",
+      "getExtension": "获取扩展"
+    },
     "videoStays": "视频保留在这台 {device} 上",
     "uploadsWhileRecording": "边录边上传，结束后给你链接",
     "open": "打开",

@@ -36,6 +36,7 @@ import {
   type EntitlementDto,
   getRecordingGate,
   getReadyUpdate,
+  getUpdatePromptSnoozedUntil,
   getRecordingSettings,
   getRecordingState,
   getWebcamBubbleState,
@@ -68,6 +69,7 @@ import {
   onUploadProgress,
   requestCameraPermission,
   restartToApplyUpdate,
+  snoozeUpdatePrompt,
   retryRecoverableRecording,
   setPopoverHeight,
   setRecordingControlsLayout,
@@ -144,8 +146,9 @@ import { isWindowOnlyCapture, windowOnlyCameraNote, windowSourceHint, windowSour
 import { useDesktopT, type DesktopT } from "../lib/messages";
 import { Icon, Menu, OnOffPill, PrimaryButton, Row, ScreenHeader, type MenuItem, SectionTitle } from "../components/recorder/ui";
 import { APP_NAME, LOCAL_EDITION, LOCAL_PROJECT_URL } from "../lib/edition";
+import { useMacAppRecordsScreen } from "../lib/olderMacos";
 import { LocalDestination } from "../edition-local/LocalDestination";
-import { LocalPitchBanner } from "../edition-local/LocalPitchBanner";
+import { LocalPitchBanner } from "../components/LocalPitchBanner";
 
 type ThumbnailMap = Record<string, string | null>;
 type AreaCaptureSource = Extract<CaptureSourceDto, { type: "area" }>;
@@ -373,6 +376,8 @@ interface Props {
 const RECORDING_NOTES_KEY = "recording_notes";
 const settingsStore = new LazyStore("settings.json");
 const CLIPY_HOME_URL = LOCAL_EDITION ? LOCAL_PROJECT_URL : "https://clipy.online";
+/** Where a Mac below macOS 13 gets the Chrome extension (it records there). */
+const CHROME_EXTENSION_PAGE_URL = "https://clipy.online/chrome-screen-recorder";
 /** How often opening the popover may trigger an update check. */
 /** How long the popover must stay unfocused before the source highlight
  * follows it down. Longer than AppKit's key-window bounce, shorter than a
@@ -681,6 +686,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const [localJob, setLocalJob] = useState<LocalRecordingProgressDto | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const macRecordsScreen = useMacAppRecordsScreen();
   const [sources, setSources] = useState<CaptureSourcesDto | null>(null);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [loadingSources, setLoadingSources] = useState(false);
@@ -786,7 +792,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // Background update watch staged a new bundle on disk; a restart applies
   // it. Prompt is idle-gated so it never interrupts a recording flow.
   const [readyUpdateVersion, setReadyUpdateVersion] = useState<string | null>(null);
-  const [updateRestartDismissed, setUpdateRestartDismissed] = useState(false);
+  // "Later" hides the card for a day (unix ms, kept by Rust so it survives
+  // a relaunch). Infinity: an older binary without the snooze command, so
+  // it stays hidden for this session only, as before.
+  const [updateSnoozedUntil, setUpdateSnoozedUntil] = useState<number | null>(null);
   // Server policy says this version is below the supported minimum: the
   // update dialog becomes blocking (no "Later") and recording is refused
   // Rust-side until the update installs.
@@ -1077,7 +1086,23 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     if (LOCAL_EDITION) return;
     const version = await getReadyUpdate().catch(() => null);
     setReadyUpdateVersion(version);
+    setUpdateSnoozedUntil(await getUpdatePromptSnoozedUntil());
   }, []);
+  // Bring the card back when the snooze runs out while the app stays open.
+  useEffect(() => {
+    if (updateSnoozedUntil === null || !Number.isFinite(updateSnoozedUntil)) return;
+    const wait = updateSnoozedUntil - Date.now();
+    if (wait <= 0) {
+      setUpdateSnoozedUntil(null);
+      return;
+    }
+    // setTimeout overflows past about 24.8 days; a snooze is one day.
+    const timer = window.setTimeout(
+      () => setUpdateSnoozedUntil(null),
+      Math.min(wait, 2_000_000_000),
+    );
+    return () => window.clearTimeout(timer);
+  }, [updateSnoozedUntil]);
   // `audioOptions` is the saved PREFERENCE and is never rewritten because a
   // device is unplugged (Cap keeps its `micName` the same way). This is the
   // value a recording actually uses: the preferred mic when connected, else
@@ -1874,13 +1899,15 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     // window is open; the query covers ones staged while it was closed.
     if (!LOCAL_EDITION) onUpdateReady((version) => {
       setReadyUpdateVersion(version);
-      setUpdateRestartDismissed(false);
     }).then((fn) => {
       offUpdateReady = fn;
       getReadyUpdate()
         .then((version) => {
           if (version) setReadyUpdateVersion(version);
         })
+        .catch(() => {});
+      getUpdatePromptSnoozedUntil()
+        .then((until) => setUpdateSnoozedUntil(until))
         .catch(() => {});
     });
 
@@ -3404,6 +3431,21 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               <p className="px-1 text-[12px] text-ink-secondary">{t("home.noWindows")}</p>
             )}
             {sourcesError && <p className="px-1 text-[12px] text-flash-600">{sourcesError}</p>}
+            {/* macOS 12: ScreenCaptureKit sends no frame there, so say where
+                this Mac records before Start rather than after a stopped take. */}
+            {!macRecordsScreen && sourceChoice !== "camera" && (
+              <div className="flex items-start gap-2 px-1">
+                <Icon name="info" size={14} className="mt-[1px] shrink-0 text-ink-secondary" />
+                <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink-secondary">
+                  {LOCAL_EDITION ? t("home.olderMacos.noteLocal", { app: APP_NAME }) : t("home.olderMacos.note")}
+                </p>
+                {!LOCAL_EDITION && (
+                  <button type="button" onClick={() => void open(CHROME_EXTENSION_PAGE_URL).catch((err) => setError(String(err)))} className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline">
+                    {t("home.olderMacos.getExtension")}
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Screen access is asked for in a separate window; the source
                 row stays so Camera only remains reachable without it. */}
@@ -3652,7 +3694,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         <UpgradeBanner onUpgrade={() => void handleUpgrade("banner")} />
       )}
 
-      {LOCAL_EDITION && phase === "idle" && captureSetupComplete && <LocalPitchBanner />}
+      {(LOCAL_EDITION || !user) && phase === "idle" && captureSetupComplete && <LocalPitchBanner onSignIn={LOCAL_EDITION ? undefined : onCloud} />}
 
       {phase === "idle" && captureSetupComplete && !gated && captureMode !== "transcribe" && (
         <nav className="relative z-10 flex flex-shrink-0 items-start justify-around px-1 pb-2 pt-0" aria-label={t("home.strip.label")}>
@@ -3726,7 +3768,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
 
       {!LOCAL_EDITION && state.phase === "idle" &&
         readyUpdateVersion &&
-        !updateRestartDismissed &&
+        updateSnoozedUntil === null &&
         !updatePrompt &&
         !forcedUpdate && (
           // `absolute` inside the popover shell, not `fixed`: the shell is
@@ -3760,7 +3802,14 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               </button>
               <button
                 type="button"
-                onClick={() => setUpdateRestartDismissed(true)}
+                onClick={() => {
+                  setUpdateSnoozedUntil(Number.POSITIVE_INFINITY);
+                  snoozeUpdatePrompt()
+                    .then((until) => {
+                      if (until !== null) setUpdateSnoozedUntil(until);
+                    })
+                    .catch(() => {});
+                }}
                 className="shrink-0 rounded-lg border border-subtle px-3 py-2 text-[12px] font-medium text-ink-secondary transition-colors hover:text-ink-text focus:outline-none focus:ring-2 focus:ring-white/20"
               >
                 {t("home.later")}

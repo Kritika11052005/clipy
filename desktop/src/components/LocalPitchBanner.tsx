@@ -1,23 +1,28 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-shell";
 import { useLocale, useTranslations } from "use-intl";
-import { Icon } from "../components/recorder/ui";
-import { dismissLocalPitch, fetchLocalPitch, pickLocalPitch, type LocalPitchCard } from "./localPitch";
+import { Icon } from "./recorder/ui";
+import { LOCAL_EDITION } from "../lib/edition";
+import { dismissLocalPitch, fetchLocalPitch, pickLocalPitch, type LocalPitchCard } from "../lib/localPitch";
 
 /**
- * Clipy Local's pitch for the hosted Clipy (share links, the trial, offers),
- * one compact row above the bottom strip so Start recording stays in view.
- * What it says comes from clipy.online, so the offer can change without an
- * app release; nothing shows offline.
+ * The pitch for a Clipy account (share links, the trial, offers) shown to
+ * anyone without one: Clipy Local, and a guest in the official app. One
+ * compact row above the bottom strip so Start recording stays in view. What
+ * it says comes from clipy.online, so the offer can change without an app
+ * release; nothing shows offline. `onSignIn` (the official app) signs in
+ * here instead of opening the website, for the sign-up card only; any other
+ * card (an offer) opens its link.
  */
-export function LocalPitchBanner() {
+const SIGN_IN_CARD = "share-trial";
+export function LocalPitchBanner({ onSignIn }: { onSignIn?: () => void }) {
   const t = useTranslations("desktop.home.localPitch");
   const locale = useLocale();
   const [card, setCard] = useState<LocalPitchCard | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchLocalPitch(locale, controller.signal).then((cards) => {
+    void fetchLocalPitch(locale, LOCAL_EDITION ? "local" : "app", controller.signal).then((cards) => {
       if (!controller.signal.aborted) setCard(pickLocalPitch(cards));
     });
     return () => controller.abort();
@@ -36,7 +41,7 @@ export function LocalPitchBanner() {
       </span>
       <button
         type="button"
-        onClick={() => void open(card.url).catch(() => {})}
+        onClick={() => (onSignIn && card.id === SIGN_IN_CARD ? onSignIn() : void open(card.url).catch(() => {}))}
         className="shrink-0 rounded-full bg-gradient-flash px-3 py-1.5 text-[12px] font-semibold text-white"
       >
         {card.cta}

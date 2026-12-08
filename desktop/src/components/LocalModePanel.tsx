@@ -270,7 +270,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
           <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
           <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{t(byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" }))}</button>
           {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
-          {(row.stage === "failed" || row.transcript_retry) && (LOCAL_EDITION || signedIn) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}
+          {(row.stage === "failed" || row.transcript_retry) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void setKept(row)}>{row.kept ? t("stopKeeping") : t("keep")}</button>
           {confirmingId === row.id
             ? (<><button type="button" data-focus-key={`${row.id}:trash`} className="font-semibold text-flash-600" onClick={() => void remove(row)}>{t("moveToTrash")}</button>
@@ -300,7 +300,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
       {!LOCAL_EDITION && !signedIn && <button type="button" onClick={() => void signIn()} disabled={busy}
         className="text-flash-600 disabled:opacity-40">{busy ? t("openingSignIn") : t("signInToRecord")}</button>}
       {error && <p role="alert" className="text-flash-600">{error}</p>}
-      {listAll && signedIn && loaded && !readError && recordings.length === 0 && (
+      {listAll && loaded && !readError && recordings.length === 0 && (
         <p className="px-1 py-6 text-center text-[13px] text-ink-secondary">{t("empty")}</p>
       )}
       {recordings.length > 0 && <p className="text-ink-secondary">{retentionDays === 0

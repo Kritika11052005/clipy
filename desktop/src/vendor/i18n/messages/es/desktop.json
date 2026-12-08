@@ -61,7 +61,9 @@
       "talkCopiedWhileRecording": "Copiado. Pulsa Ctrl+V para pegar. Tus palabras no se muestran en pantalla mientras grabas y se guardan en Clipy, en Transcribe.",
       "talkKeptWhileRecording": "Tus palabras no se muestran en pantalla mientras grabas. Se guardan en Clipy, en Transcribe.",
       "clipboardClosedWhileRecording": "El historial del portapapeles permanece cerrado mientras grabas, para que lo que copiaste quede fuera de la grabación.",
-      "dictateNeedsModelLinux": "Dictar convierte tus palabras en texto en este equipo. Descarga un modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla."
+      "dictateNeedsModelLinux": "Dictar convierte tus palabras en texto en este equipo. Descarga un modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
+      "updateReady": "Clipy {version} ya está descargado. Se instala cuando cierras Clipy, o elige Reiniciar para terminar la actualización en el menú de Clipy.",
+      "updateReadyRestart": "Clipy {version} ya está descargado. Para instalarlo, elige Reiniciar para terminar la actualización en el menú de Clipy."
     },
     "windowTitles": {
       "whatsNew": "Novedades de Clipy",
@@ -97,6 +99,7 @@
       "offlineRecover": "Estás sin conexión. Conéctate a internet y vuelve a usar Recuperar.",
       "micUnavailable": "Micrófono no disponible. Desactiva el Micrófono para grabar sin él.",
       "noScreenFrames": "Clipy no pudo capturar tu pantalla, así que la grabación se detuvo y no se subió nada. Abre Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla, asegúrate de que Clipy esté activado, cierra y vuelve a abrir Clipy, e inténtalo de nuevo.",
+      "noScreenFramesMacos12": "Clipy detuvo esta grabación y no se subió nada. La app de Clipy para Mac graba la pantalla en macOS 13 (Ventura) o posterior. Para grabar la pantalla de este Mac, usa la extensión de Clipy para Chrome o el grabador web en clipy.online.",
       "noWindowFrames": "Clipy no pudo capturar esa ventana, así que la grabación se detuvo y no se subió nada. Asegúrate de que la ventana esté abierta y no minimizada, y de que Clipy esté activado en Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla, e inténtalo de nuevo.",
       "unreadableScreenFrames": "Clipy no pudo grabar lo que envió tu pantalla, así que la grabación se detuvo y no se subió nada. Inténtalo de nuevo o elige otra pantalla o ventana.",
       "updateWindows": "La grabación de pantalla necesita Windows 10 versión 1903 o posterior. Actualiza Windows en Configuración > Windows Update e inténtalo de nuevo.",
@@ -148,6 +151,15 @@
     },
     "shortcuts": {
       "toggleRecordingLinux": "Iniciar o detener una grabación"
+    },
+    "updateBlocked": {
+      "recording": "Hay una grabación en curso. Detenla antes de reiniciar.",
+      "upload": "Una subida aún se está completando. Inténtalo de nuevo en un momento.",
+      "talkTake": "Clipy aún está pegando lo que dijiste. Inténtalo de nuevo en un momento.",
+      "localProcessing": "Una grabación local aún se está procesando. Inténtalo de nuevo cuando esté lista.",
+      "meetingProcessing": "Las notas de la reunión aún se están escribiendo. Inténtalo de nuevo cuando estén listas.",
+      "modelDownload": "Un modelo de transcripción aún se está descargando. Inténtalo de nuevo cuando termine.",
+      "noneStaged": "Todavía no hay ninguna actualización lista para instalar."
     }
   },
   "app": {
@@ -192,7 +204,7 @@
     "delete": "Eliminar",
     "sectionLabel": "Grabaciones locales",
     "openingSignIn": "Abriendo el inicio de sesión…",
-    "signInToRecord": "Inicia sesión para grabar localmente",
+    "signInToRecord": "Inicia sesión para tener enlaces para compartir",
     "totalOnDevice": "{size} en esta {device} · se borran a los {days} días si no las conservas",
     "totalOnDeviceNever": "{size} en esta {device} · nunca se borran automáticamente",
     "hidePrevious": "Ocultar grabaciones anteriores",
@@ -679,6 +691,11 @@
     "change": "Cambiar",
     "settings": "Configuración",
     "noWindows": "No hay ventanas visibles. Abre una ventana e inténtalo de nuevo.",
+    "olderMacos": {
+      "note": "La app de Clipy para Mac graba la pantalla en macOS 13 (Ventura) o posterior. En este Mac, graba con la extensión de Clipy para Chrome o con el grabador web en clipy.online.",
+      "noteLocal": "{app} graba la pantalla en macOS 13 (Ventura) o posterior.",
+      "getExtension": "Obtener la extensión"
+    },
     "videoStays": "El video se queda en esta {device}",
     "uploadsWhileRecording": "Se sube mientras grabas y luego te da un enlace",
     "open": "Abrir",

@@ -58,10 +58,12 @@ export function parseLocalPitch(raw: unknown): LocalPitchCard[] {
   });
 }
 
-/** `locale` is the app's language, so the card comes back in it. */
-export async function fetchLocalPitch(locale: string, signal?: AbortSignal): Promise<LocalPitchCard[]> {
+/** `locale` is the app's language, so the card comes back in it; `edition`
+ * says which app asks (Clipy Local, or a guest in the Clipy app), so the
+ * card's link is attributed to it. */
+export async function fetchLocalPitch(locale: string, edition: "local" | "app", signal?: AbortSignal): Promise<LocalPitchCard[]> {
   try {
-    const url = `${LOCAL_PITCH_URL}?lang=${encodeURIComponent(locale)}`;
+    const url = `${LOCAL_PITCH_URL}?lang=${encodeURIComponent(locale)}&edition=${edition}`;
     const res = await fetch(url, { signal, credentials: "omit", cache: "no-store" });
     return res.ok ? parseLocalPitch(await res.json()) : [];
   } catch {

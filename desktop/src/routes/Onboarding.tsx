@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { open } from "@tauri-apps/plugin-shell";
 import { useTranslations } from "use-intl";
 import { ClipyMark, ClipyWordmark } from "../components/ClipyWordmark";
 import { Switch } from "../components/recorder/ui";
@@ -43,6 +44,7 @@ import { useDesktopT, type DesktopT } from "../lib/messages";
 import { byPlatform, deviceName, hostPlatform, isLinux, isMacOS, isWindows } from "../lib/platform";
 import { onboardingSteps, type StepId } from "../lib/onboardingSteps";
 import { APP_NAME, LOCAL_EDITION } from "../lib/edition";
+import { useMacAppRecordsScreen } from "../lib/olderMacos";
 
 /**
  * First-run setup: one thing per step, in a real window.
@@ -798,6 +800,9 @@ function macCopy(permission: "screen" | "accessibility", t: DesktopT) {
   };
 }
 
+/** Where a Mac below macOS 13 gets the Chrome extension (it records there). */
+const CHROME_EXTENSION_PAGE_URL = "https://clipy.online/chrome-screen-recorder";
+
 function MacPermissionStep({
   permission,
   permissions,
@@ -822,6 +827,7 @@ function MacPermissionStep({
   onNext: () => void;
 }) {
   const t = useDesktopT();
+  const recordsScreen = useMacAppRecordsScreen();
   const copy = macCopy(permission, t);
   const settings = settingsName(t);
   const raw = permission === "screen" ? permissions?.screenRecording : permissions?.accessibility;
@@ -895,6 +901,21 @@ function MacPermissionStep({
       }
     >
       {copy.body}
+      {/* macOS 12: the permission alone does not get frames from
+          ScreenCaptureKit there, so say where this Mac records. */}
+      {permission === "screen" && !recordsScreen && (
+        <Notice
+          action={
+            LOCAL_EDITION ? undefined : (
+              <SecondaryButton onClick={() => void open(CHROME_EXTENSION_PAGE_URL).catch((err) => setError(String(err)))}>
+                {t("home.olderMacos.getExtension")}
+              </SecondaryButton>
+            )
+          }
+        >
+          {LOCAL_EDITION ? t("home.olderMacos.noteLocal", { app: APP_NAME }) : t("home.olderMacos.note")}
+        </Notice>
+      )}
       {stale && (
         <Notice action={<SecondaryButton onClick={restart}>{t("onboarding.permission.restart")}</SecondaryButton>}>
           {t("onboarding.permission.stale", { settings })}

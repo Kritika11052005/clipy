@@ -152,6 +152,9 @@ mod fluidaudio_paths;
 mod transcription_dictionary;
 // Local transcript cleanup: model noise always, filler words when turned on.
 mod transcript_cleanup;
+// Dictation styles (Default, Formal, Casual...): the finished words
+// rewritten in a tone through Clipy before the paste.
+mod dictation_style;
 // Talk to your agent: pause music while a take runs (opt in, macOS).
 mod media_pause;
 
@@ -442,6 +445,8 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             local_media::local_media_url,
             edition::get_edition,
+            edition::set_guest_mode,
+            edition::get_distribution,
             annotation::get_annotation_color,
             annotation::set_annotation_color,
             annotation::clear_annotations,
@@ -515,6 +520,8 @@ pub fn run() {
             transcription_dictionary::dismiss_transcription_suggestion,
             transcript_cleanup::get_transcript_cleanup,
             transcript_cleanup::set_transcript_cleanup,
+            dictation_style::get_dictation_style,
+            dictation_style::set_dictation_style,
             clipboard_history::get_clipboard_key_clash,
             clipboard_history::set_clipboard_history_enabled,
             notes_window::hide_notes_window,
@@ -619,6 +626,7 @@ pub fn run() {
             commands::cancel_area_select,
             commands::report_webview_error,
             commands::get_app_settings,
+            commands::mac_app_records_screen,
             login_item::get_login_item_status,
             login_item::set_launch_at_login,
             commands::get_recording_settings,
@@ -775,6 +783,7 @@ pub fn run() {
             talk::init(app.handle());
             transcription_dictionary::init(app.handle());
             transcript_cleanup::init(app.handle());
+            dictation_style::init(app.handle());
             recorder_actions::init(app.handle(), &saved_hotkey);
 
             // Register clipy:// with the OS at runtime.
@@ -877,9 +886,10 @@ pub fn run() {
                 // the setup window instead of a bare popover under an icon
                 // the user has not found yet.
                 let surface = onboarding::on_launch(app.handle());
+                let quiet = false;
                 let show_popover = match surface {
                     onboarding::LaunchSurface::Setup => false,
-                    onboarding::LaunchSurface::Usual => !signed_in,
+                    onboarding::LaunchSurface::Usual => !signed_in && !quiet,
                 };
                 if !show_popover {
                     // Dismiss, not a bare hide: the webview may already have
@@ -923,6 +933,7 @@ pub fn run() {
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
                 if shutdown::report_exit_with_work_in_flight(app, *code) {
                     api.prevent_exit();
+                } else {
                 }
             }
             // macOS sends Reopen when the user clicks the dock icon. We always

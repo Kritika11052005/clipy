@@ -127,6 +127,17 @@ export function getNativeStudioBackgroundsDir(): Promise<NativeStudioBackgrounds
   return invoke<NativeStudioBackgroundsDto>("get_native_studio_backgrounds_dir");
 }
 
+/** Tells the app the user chose (or left) "Use without an account", so the
+ *  tray, the hotkey and Local takes work while signed out. */
+/** Where this install came from (`"github"` for the GitHub package), or null. */
+export function getDistribution(): Promise<string | null> {
+  return invoke<string | null>("get_distribution");
+}
+
+export function setGuestMode(guest: boolean): Promise<void> {
+  return invoke("set_guest_mode", { guest });
+}
+
 export function requestCameraPermission(): Promise<void> {
   return invoke<void>("request_camera_permission");
 }
@@ -976,6 +987,28 @@ export function restartToApplyUpdate(): Promise<void> {
   return invoke<void>("restart_to_apply_update");
 }
 
+/** "Later" on the update card: hide it for a day. Resolves to until when
+ * (unix ms). An older binary without the command hides it for this session
+ * only (null). */
+export async function snoozeUpdatePrompt(): Promise<number | null> {
+  if (LOCAL_EDITION) return null;
+  try {
+    return await invoke<number>("snooze_update_prompt");
+  } catch {
+    return null;
+  }
+}
+
+/** Until when (unix ms) "Later" still hides the update card, or null. */
+export async function getUpdatePromptSnoozedUntil(): Promise<number | null> {
+  if (LOCAL_EDITION) return null;
+  try {
+    return (await invoke<number | null>("get_update_prompt_snoozed_until")) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Download + install pending update, then relaunch the app. The promise
  * resolves only on failure; on success the process terminates before
  * resolution. */
@@ -1382,6 +1415,12 @@ export function getCursorTrailAvailable(): Promise<boolean> {
   return invoke<boolean>("get_cursor_trail_available");
 }
 
+/** False only on macOS below 13, where the Mac app does not record the
+ * screen; true everywhere else. Read it through `useMacAppRecordsScreen`. */
+export function macAppRecordsScreen(): Promise<boolean> {
+  return invoke<boolean>("mac_app_records_screen");
+}
+
 export function getAppSettings(): Promise<AppSettings> {
   return invoke<AppSettings>("get_app_settings");
 }
@@ -1784,6 +1823,26 @@ export function getTranscriptCleanup(): Promise<TranscriptCleanupDto> {
 
 export function setTranscriptCleanup(removeFillers: boolean): Promise<TranscriptCleanupDto> {
   return invoke<TranscriptCleanupDto>("set_transcript_cleanup", { removeFillers });
+}
+
+/** Dictation styles, ids shared with the server (`lib/stt/style.ts`). */
+export type DictationStyleId = "default" | "formal" | "casual" | "very_casual" | "excited";
+export const DICTATION_STYLE_IDS: DictationStyleId[] = ["default", "formal", "casual", "very_casual", "excited"];
+
+export interface DictationStyleDto {
+  /** False in Clipy Local, which has no Clipy cloud to restyle with. */
+  supported: boolean;
+  /** Signed in to Clipy, so a style other than Default applies. */
+  available: boolean;
+  style: DictationStyleId;
+}
+
+export function getDictationStyle(): Promise<DictationStyleDto> {
+  return invoke<DictationStyleDto>("get_dictation_style");
+}
+
+export function setDictationStyle(style: DictationStyleId): Promise<DictationStyleDto> {
+  return invoke<DictationStyleDto>("set_dictation_style", { style });
 }
 
 export interface ClipyTranscriptionDto {

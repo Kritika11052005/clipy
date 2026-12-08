@@ -253,6 +253,13 @@ pub fn delete_transcription_model(
     Ok(imp::settings(&app))
 }
 
+/// Whether a model is downloading (from Settings, setup or the automatic
+/// download). The updater waits for it rather than restart under it.
+#[allow(dead_code)]
+pub(crate) fn download_in_progress() -> bool {
+    imp::download_in_progress()
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use imp::{chosen_model, prewarm, transcribe, ChosenModel};
 /// Read by the official app's Clipy transcription default only.
@@ -811,6 +818,10 @@ mod imp {
 
     static JOBS: parking_lot::Mutex<BTreeMap<&'static str, Arc<Job>>> =
         parking_lot::const_mutex(BTreeMap::new());
+
+    pub(super) fn download_in_progress() -> bool {
+        !JOBS.lock().is_empty()
+    }
 
     pub(super) fn cancel(model: &str) {
         let Some(model) = ChosenModel::parse(model) else {
@@ -1546,6 +1557,10 @@ mod imp {
     }
 
     pub(super) fn cancel(_model: &str) {}
+
+    pub(super) fn download_in_progress() -> bool {
+        false
+    }
 
     pub(super) fn remove(_app: &AppHandle, _model: &str) -> Result<(), String> {
         Err(
