@@ -9,7 +9,11 @@
 //!
 //! At key-down `start` asks Clipy for a short-lived Deepgram token
 //! (`/api/stt/v1/token`, the server key never reaches the app) and opens
-//! Deepgram's live endpoint with it. The capture thread (`dictation.rs`)
+//! Deepgram's live endpoint with it. The token answer carries the stream URL
+//! (`listen.url`: model, language, dictionary words and privacy options,
+//! chosen on the server in `lib/stt/streamConfig.ts`), so those change
+//! without an app release; an older server's answer has none and the app
+//! builds the URL itself (`listen_url`). The capture thread (`dictation.rs`)
 //! sends the same 16 kHz audio it keeps for the local model through a `Feed`;
 //! audio that arrives before the socket is open waits in the channel. When
 //! the capture ends its `Feed` is dropped, which sends Finalize, and `heard`
@@ -40,6 +44,11 @@ const DEEPGRAM_LISTEN: &str = "wss://api.deepgram.com/v1/listen";
 /// keeps the same limits.
 const MAX_KEYTERMS: usize = 50;
 const MAX_KEYTERM_CHARS: usize = 100;
+/// Deepgram refuses a whole stream whose keyterms pass 500 tokens; an
+/// estimate with room to spare, the same rule as the server's.
+const KEYTERM_TOKEN_BUDGET: usize = 450;
+/// "Not measured" in the usage report's timing counters.
+const UNSET: u64 = u64::MAX;
 /// Token request and socket opening, each.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the paste waits after the release for the stream's last words.
@@ -96,10 +105,11 @@ pub(crate) struct Heard {
 pub(crate) fn start(app: &AppHandle) -> Option<(Feed, Stream)> {
     let (bearer, base_url) = crate::local::clipy_cloud_credentials(app)?;
     let words = crate::transcription_dictionary::saved_prompt_words();
-    let language = stream_language(system_locale().as_deref());
+    let locale = system_locale();
+    let language = stream_language(locale.as_deref());
     let (tx, rx) = mpsc::unbounded_channel();
     let (gate, allowed) = tokio::sync::oneshot::channel();
-    let task = tauri::async_runtime::spawn(run(bearer, base_url, words, language, allowed, rx));
+    let task = tauri::async_runtime::spawn(run(bearer, base_url, words, locale, language, allowed, rx));
     Some((
         Feed(tx),
         Stream {
@@ -178,6 +188,7 @@ async fn run(
     bearer: String,
     base_url: String,
     words: Vec<String>,
+    locale: Option<String>,
     language: &'static str,
     allowed: tokio::sync::oneshot::Receiver<()>,
     mut audio: mpsc::UnboundedReceiver<Vec<f32>>,
@@ -193,11 +204,17 @@ async fn run(
         base_url: base_url.clone(),
         bearer: bearer.clone(),
         sent_samples: Arc::new(AtomicU64::new(0)),
+        token_ms: Arc::new(AtomicU64::new(UNSET)),
+        open_ms: Arc::new(AtomicU64::new(UNSET)),
     };
     let sent_samples = usage.sent_samples.clone();
+    let token_started = Instant::now();
     let grant: Value = http
         .post(format!("{}/api/stt/v1/token", base_url.trim_end_matches('/')))
         .bearer_auth(&bearer)
+        // The server picks Deepgram's language from these and adds the
+        // account's dictionary; an older server ignores the body.
+        .json(&token_request(locale.as_deref(), &words))
         .send()
         .await
         .context("streaming token request")?
@@ -210,23 +227,27 @@ async fn run(
         .as_str()
         .ok_or_else(|| anyhow!("streaming token missing"))?;
     let model = grant["model"].as_str().unwrap_or("nova-3");
+    usage.token_ms.store(token_started.elapsed().as_millis() as u64, Ordering::Relaxed);
     // Nothing is sent until the account check passes (`allow`); a refused
     // dictation aborts the task here.
     allowed.await.map_err(|_| anyhow!("dictation was not allowed"))?;
 
     // A second install (or one by another part of the app) is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut request = listen_url(model, language, &words)
+    let url = server_listen_url(&grant).unwrap_or_else(|| listen_url(model, language, &words));
+    let mut request = url
         .into_client_request()
         .context("streaming request")?;
     request.headers_mut().insert(
         "Sec-WebSocket-Protocol",
         HeaderValue::from_str(&format!("bearer, {token}")).context("streaming token header")?,
     );
+    let open_started = Instant::now();
     let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
         .await
         .map_err(|_| anyhow!("streaming connection timed out"))?
         .context("streaming connection")?;
+    usage.open_ms.store(open_started.elapsed().as_millis() as u64, Ordering::Relaxed);
     let (mut write, mut read) = socket.split();
 
     let send = async {
@@ -274,23 +295,41 @@ struct UsageReport {
     base_url: String,
     bearer: String,
     sent_samples: Arc<AtomicU64>,
+    /// Milliseconds the token request and the socket opening took, or `UNSET`.
+    token_ms: Arc<AtomicU64>,
+    open_ms: Arc<AtomicU64>,
 }
 
 impl Drop for UsageReport {
     fn drop(&mut self) {
         let seconds = self.sent_samples.load(Ordering::Relaxed) as f64 / f64::from(PCM_RATE);
+        let take = take_report(self.token_ms.load(Ordering::Relaxed), self.open_ms.load(Ordering::Relaxed));
         report_usage(
             self.http.clone(),
             std::mem::take(&mut self.base_url),
             std::mem::take(&mut self.bearer),
             seconds,
+            take,
         );
     }
 }
 
+/// How the stream went, for Clipy's dictation timings
+/// (`lib/stt/dictationTelemetry.ts`): milliseconds and kinds, never words.
+fn take_report(token_ms: u64, open_ms: u64) -> Value {
+    let mut take = json!({ "client": client_name(), "surface": "desktop", "prefetched": false });
+    if token_ms != UNSET {
+        take["tokenMs"] = json!(token_ms);
+    }
+    if open_ms != UNSET {
+        take["openMs"] = json!(open_ms);
+    }
+    take
+}
+
 /// Tells Clipy how many seconds were streamed. Fire and forget: a failed
 /// report must never hold or fail the paste.
-fn report_usage(http: reqwest::Client, base_url: String, bearer: String, seconds: f64) {
+fn report_usage(http: reqwest::Client, base_url: String, bearer: String, seconds: f64, take: Value) {
     if seconds <= 0.0 {
         return;
     }
@@ -298,7 +337,7 @@ fn report_usage(http: reqwest::Client, base_url: String, bearer: String, seconds
         let sent = http
             .post(format!("{}/api/stt/v1/usage", base_url.trim_end_matches('/')))
             .bearer_auth(&bearer)
-            .json(&json!({ "seconds": seconds }))
+            .json(&json!({ "seconds": seconds, "take": take }))
             .send()
             .await;
         if let Err(error) = sent.and_then(|response| response.error_for_status()) {
@@ -307,8 +346,39 @@ fn report_usage(http: reqwest::Client, base_url: String, bearer: String, seconds
     });
 }
 
+/// Which app is asking, for the token request and the stream's tag.
+fn client_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+/// The token request: the computer's language as a BCP-47 tag (`en_US`
+/// becomes `en-US`), the dictionary words and which app asks.
+fn token_request(locale: Option<&str>, words: &[String]) -> Value {
+    let languages: Vec<String> = locale
+        .map(|l| l.trim().replace('_', "-"))
+        .filter(|l| !l.is_empty())
+        .into_iter()
+        .collect();
+    json!({ "languages": languages, "keyterms": keyterms(words), "client": client_name() })
+}
+
+/// The stream URL from the token answer, only when it is one of Deepgram's
+/// own hosts over TLS: no other server is sent the audio.
+fn server_listen_url(grant: &Value) -> Option<String> {
+    let url = url::Url::parse(grant["listen"]["url"].as_str()?).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    (url.scheme() == "wss" && (host == "deepgram.com" || host.ends_with(".deepgram.com"))).then(|| url.into())
+}
+
 /// Deepgram's live endpoint for 16 kHz mono 16-bit audio, with the
-/// dictionary words as keyterms.
+/// dictionary words as keyterms. Only for an older server whose token answer
+/// has no stream URL.
 fn listen_url(model: &str, language: &str, words: &[String]) -> String {
     let mut url = url::Url::parse(DEEPGRAM_LISTEN).expect("constant URL");
     {
@@ -321,6 +391,15 @@ fn listen_url(model: &str, language: &str, words: &[String]) -> String {
             .append_pair("language", language)
             .append_pair("smart_format", "true")
             .append_pair("punctuate", "true");
+        // Spoken punctuation and "new line" as text; English only.
+        if language.starts_with("en") {
+            query.append_pair("dictation", "true");
+        }
+        // Deepgram keeps no audio for training and no usage copy of the words.
+        query
+            .append_pair("mip_opt_out", "true")
+            .append_pair("redact_usage", "true")
+            .append_pair("tag", &format!("clipy-dictation-{}", client_name()));
         for term in keyterms(words) {
             query.append_pair("keyterm", term);
         }
@@ -329,23 +408,49 @@ fn listen_url(model: &str, language: &str, words: &[String]) -> String {
 }
 
 /// The dictionary words Deepgram listens for: trimmed, no blanks or
-/// duplicates, at most `MAX_KEYTERMS` of at most `MAX_KEYTERM_CHARS`.
+/// duplicates, at most `MAX_KEYTERMS` of at most `MAX_KEYTERM_CHARS`, and
+/// within `KEYTERM_TOKEN_BUDGET` estimated tokens. Earlier words win.
 fn keyterms(words: &[String]) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
+    let mut used = 0;
     for word in words {
         let term = word.trim();
         if term.is_empty()
             || term.chars().count() > MAX_KEYTERM_CHARS
-            || out.iter().any(|seen| seen.eq_ignore_ascii_case(term))
+            || out.iter().any(|seen| seen.to_lowercase() == term.to_lowercase())
         {
             continue;
         }
+        let cost = keyterm_tokens(term);
+        if used + cost > KEYTERM_TOKEN_BUDGET {
+            continue;
+        }
+        used += cost;
         out.push(term);
         if out.len() == MAX_KEYTERMS {
             break;
         }
     }
     out
+}
+
+/// A cautious token estimate: about three Latin characters a token, one for
+/// anything else, plus one.
+fn keyterm_tokens(term: &str) -> usize {
+    let (mut latin, mut other) = (0usize, 0usize);
+    for c in term.chars() {
+        let latin_like = c.is_ascii_alphanumeric()
+            || matches!(c, '\u{AA}' | '\u{BA}' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2AF}')
+            || matches!(c, '\u{1E00}'..='\u{1EFF}' | '\u{2C60}'..='\u{2C7F}' | '\u{A720}'..='\u{A7FF}')
+            || c.is_whitespace()
+            || "'.-&".contains(c);
+        if latin_like {
+            latin += 1;
+        } else {
+            other += 1;
+        }
+    }
+    latin.div_ceil(3) + other + 1
 }
 
 /// English when the computer speaks English, else Deepgram's multilingual
@@ -427,7 +532,7 @@ mod tests {
         let words = vec!["Codasera".to_string(), "bitcs".into(), "vaibhav".into(), "nagmani".into()];
         let (gate, allowed) = tokio::sync::oneshot::channel();
         gate.send(()).unwrap();
-        let task = tokio::spawn(run(bearer, "https://clipy.online".into(), words, "en", allowed, rx));
+        let task = tokio::spawn(run(bearer, "https://clipy.online".into(), words, Some("en-US".into()), "en", allowed, rx));
         for chunk in samples.chunks(1600) {
             tx.send(chunk.to_vec()).unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -446,6 +551,50 @@ mod tests {
         let url = listen_url("nova-3", "en", &words);
         assert!(url.starts_with("wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&language=en"));
         assert!(url.ends_with("&keyterm=Codasera&keyterm=bitcs"), "{url}");
+        // Deepgram keeps no audio for training and no usage copy of the words.
+        assert!(url.contains("&dictation=true&mip_opt_out=true&redact_usage=true&tag=clipy-dictation-"), "{url}");
+        assert!(!listen_url("nova-3", "multi", &[]).contains("dictation="));
+    }
+
+    #[test]
+    fn keyterms_stay_within_deepgrams_token_limit() {
+        let words: Vec<String> = (1..=50).map(|i| format!("Supercalifragilisticexpialidocious-{i}")).collect();
+        let terms = keyterms(&words);
+        assert!(terms.len() < 50);
+        assert!(terms.iter().map(|t| keyterm_tokens(t)).sum::<usize>() <= KEYTERM_TOKEN_BUDGET);
+        assert_eq!(terms[0], "Supercalifragilisticexpialidocious-1");
+        assert_eq!(keyterm_tokens("東京都"), 4);
+        assert_eq!(keyterm_tokens("Clipy"), 3);
+    }
+
+    #[test]
+    fn only_a_deepgram_stream_url_from_the_server_is_used() {
+        let grant = |url: &str| json!({ "listen": { "url": url } });
+        assert_eq!(
+            server_listen_url(&grant("wss://api.eu.deepgram.com/v1/listen?model=nova-3")).as_deref(),
+            Some("wss://api.eu.deepgram.com/v1/listen?model=nova-3")
+        );
+        assert_eq!(server_listen_url(&grant("wss://evil.example.com/v1/listen")), None);
+        assert_eq!(server_listen_url(&grant("wss://deepgram.com.evil.example/v1/listen")), None);
+        assert_eq!(server_listen_url(&grant("ws://api.deepgram.com/v1/listen")), None);
+        assert_eq!(server_listen_url(&json!({ "access_token": "t" })), None);
+    }
+
+    #[test]
+    fn token_request_carries_the_language_tag_and_words() {
+        let body = token_request(Some("en_IN"), &["Codasera".to_string(), "codasera".into()]);
+        assert_eq!(body["languages"], json!(["en-IN"]));
+        assert_eq!(body["keyterms"], json!(["Codasera"]));
+        assert_eq!(body["client"], json!(client_name()));
+        assert_eq!(token_request(None, &[])["languages"], json!([]));
+    }
+
+    #[test]
+    fn take_report_has_timings_only() {
+        let take = take_report(120, UNSET);
+        assert_eq!(take["tokenMs"], json!(120));
+        assert!(take.get("openMs").is_none());
+        assert_eq!(take["surface"], json!("desktop"));
     }
 
     #[test]
