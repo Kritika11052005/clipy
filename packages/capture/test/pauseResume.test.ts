@@ -9,7 +9,8 @@ import { startCapture } from "../src/capture.js";
  * ffprobe scripts stand in for the real tools. The fake ffprobe reports a
  * video length (FAKE_PROBE_DURATION, default 5 s) that is longer than the
  * segment's wall-clock span, as real ffmpeg writes more video than that. The
- * fake ffmpeg logs the arguments it was started with and, when
+ * fake ffmpeg answers the `-version` and one-frame screen-size probes that
+ * start-up makes, logs the arguments each recording was started with and, when
  * FAKE_SELF_EXIT_AT=N is set, its Nth launch ends by itself like a take that
  * reached maxSeconds.
  */
@@ -29,6 +30,9 @@ const FFMPEG = script(
     'case "$*" in',
     '  *-encoders*) echo " V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)"; exit 0;;',
     '  *-devices*|*"-h filter"*|*-list_devices*) exit 0;;',
+    '  -version) echo "ffmpeg version 6.1.1 Copyright (c) 2000-2023 the FFmpeg developers"; exit 0;;',
+    // linuxScreens() falls back to a one-frame x11grab probe for the screen size.
+    '  *"-frames:v 1"*) echo "  Stream #0:0: Video: rawvideo (BGR[0] / 0x524742), bgr0, 1280x720, 30 fps" >&2; exit 0;;',
     '  *"-f concat"*) for a; do case "$a" in *.mp4) out=$a;; esac; done; echo video > "$out"; exit 0;;',
     "esac",
     `echo "$*" >> "${logPath}"`,
