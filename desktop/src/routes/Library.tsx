@@ -18,6 +18,7 @@ import {
   type LocalLibraryRowDto,
   type LocalRecordingDto,
 } from "../lib/bridge";
+import { formatLocalRecordingBytes } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
 import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
 import { followSystemLook } from "../lib/recorderLook";
@@ -53,12 +54,6 @@ export function clock(ms: number): string {
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 
 /**
@@ -303,7 +298,7 @@ export default function Library() {
             <h1 data-tauri-drag-region className="text-[15px] font-semibold leading-tight">{t("title")}</h1>
             {rows && (
               <p data-tauri-drag-region className="truncate text-[12px] text-ink-secondary">
-                {t("subtitle", { count: rows.length, size: formatBytes(total), device: deviceName })}
+                {t("subtitle", { count: rows.length, size: formatLocalRecordingBytes(total), device: deviceName })}
               </p>
             )}
           </div>
@@ -495,7 +490,7 @@ function RecordingRow({
         </p>
         <p className="mt-1 truncate text-[11px] text-ink-muted">
           {row.title ? `${time} · ` : ""}
-          {formatBytes(row.bytes)}
+          {formatLocalRecordingBytes(row.bytes)}
           {row.momentCount > 0 ? ` · ${t("moments", { count: row.momentCount })}` : ""}
         </p>
       </div>
@@ -695,7 +690,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-secondary">
             <StatusPill status={status} />
             {row.durationMs > 0 && <Fact icon="video">{clock(row.durationMs)}</Fact>}
-            <Fact icon="library">{formatBytes(row.bytes)}</Fact>
+            <Fact icon="library">{formatLocalRecordingBytes(row.bytes)}</Fact>
             {frames.length > 0 && <Fact icon="photo">{t("moments", { count: frames.length })}</Fact>}
             {row.origin !== "user" && <Fact icon={row.origin === "agent" ? "sparkle" : "mic"}>{t(`origin.${row.origin}`)}</Fact>}
             {expiry && <Fact icon={row.kept ? "starFilled" : "info"}>{expiry}</Fact>}
