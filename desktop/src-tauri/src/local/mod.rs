@@ -1707,15 +1707,34 @@ pub(crate) fn system_language() -> Option<String> {
         .filter(|language| !language.is_empty())
 }
 
-/// The language Windows is displayed in (`en-US`), or `None` when it cannot
-/// be read. Settings → Transcription recommends a model by it, and a fresh
-/// Clipy Local install picks its model by it, so it is the display language,
-/// not the regional format, which only sets how dates and numbers look (an
-/// English speaker in Germany keeps `de-DE` there). The regional format is
-/// the fallback when Windows lists no display language.
+/// The user's language for transcription (`de-DE`), or `None` when it
+/// cannot be read. Settings → Transcription recommends a model by it, a fresh
+/// Clipy Local install picks its model by it, and the cloud stream gets it as
+/// its locale. Windows keeps the display language and the regional format
+/// apart, and either can be the language someone speaks: an English speaker
+/// in Germany keeps German formats, a German speaker may run Windows in
+/// English. The English-only model is wrong for one of them and the
+/// all-languages model works for both, so English is reported only when
+/// neither says otherwise (`pick_language`).
 #[cfg(target_os = "windows")]
 pub(crate) fn system_language() -> Option<String> {
-    display_language().or_else(regional_format)
+    pick_language(display_language(), regional_format())
+}
+
+/// The display language unless it is English, then the regional format unless
+/// it is English, then whichever exists.
+#[cfg(any(target_os = "windows", test))]
+fn pick_language(display: Option<String>, format: Option<String>) -> Option<String> {
+    let english = |tag: &String| {
+        tag.split(['-', '_'])
+            .next()
+            .is_some_and(|primary| primary.eq_ignore_ascii_case("en"))
+    };
+    match (display, format) {
+        (Some(display), _) if !english(&display) => Some(display),
+        (_, Some(format)) if !english(&format) => Some(format),
+        (display, format) => display.or(format),
+    }
 }
 
 /// The first of the user's display languages (`GetUserPreferredUILanguages`).
@@ -3353,20 +3372,25 @@ mod tests {
         assert!(!transcript_needs_retry(dir.path()));
     }
 
-    /// The transcription model is chosen by this language (English-only or
-    /// All languages), so it must be the language Windows is shown in, not
-    /// the regional format, which only sets how dates and numbers look: an
-    /// English speaker in Germany keeps German formats (`de-DE`). CI runs
-    /// the Windows tests with exactly that setup.
+    /// CI runs the Windows tests with German regional formats under the
+    /// runner's English display, the case where reading only one of the two
+    /// settings picks the wrong model for someone.
     #[cfg(target_os = "windows")]
     #[test]
-    fn system_language_follows_the_display_language_not_the_regional_format() {
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-UICulture).Name"])
-            .output()
-            .expect("Windows PowerShell runs");
-        let display = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        assert!(!display.is_empty(), "PowerShell gave no display language");
+    fn system_language_reads_both_the_display_language_and_the_regional_format() {
+        let culture = |command: &str| {
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .output()
+                .expect("Windows PowerShell runs");
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!name.is_empty()).then_some(name)
+        };
+        let expected = pick_language(
+            culture("(Get-UICulture).Name"),
+            culture("(Get-Culture).Name"),
+        )
+        .expect("Windows gives a language");
         let language = system_language().expect("Windows gives a language");
         let primary = |tag: &str| {
             tag.split(['-', '_'])
@@ -3374,11 +3398,24 @@ mod tests {
                 .unwrap_or_default()
                 .to_ascii_lowercase()
         };
-        assert_eq!(
-            primary(&language),
-            primary(&display),
-            "system_language() is {language}, but Windows is displayed in {display}"
-        );
+        assert_eq!(primary(&language), primary(&expected));
+    }
+
+    #[test]
+    fn english_is_reported_only_when_neither_setting_says_otherwise() {
+        let pick = |display: Option<&str>, format: Option<&str>| {
+            pick_language(display.map(str::to_string), format.map(str::to_string))
+        };
+        // English display, German formats: the speaker may be German.
+        assert_eq!(pick(Some("en-US"), Some("de-DE")).as_deref(), Some("de-DE"));
+        // German display, English formats.
+        assert_eq!(pick(Some("de-DE"), Some("en-US")).as_deref(), Some("de-DE"));
+        // Both non-English: the display language wins.
+        assert_eq!(pick(Some("fr-FR"), Some("de-DE")).as_deref(), Some("fr-FR"));
+        assert_eq!(pick(Some("en-GB"), Some("en-US")).as_deref(), Some("en-GB"));
+        assert_eq!(pick(None, Some("hi-IN")).as_deref(), Some("hi-IN"));
+        assert_eq!(pick(Some("EN_us"), None).as_deref(), Some("EN_us"));
+        assert_eq!(pick(None, None), None);
     }
 
     #[test]

@@ -406,8 +406,8 @@ jobs:
 
       # Windows keeps the display language and the regional format apart. Run
       # the tests with German formats under the runner's English display, so
-      # a model chosen by the format instead of the language fails
-      # (local::tests::system_language_follows_the_display_language_...).
+      # a language read from only one of them fails
+      # (local::tests::system_language_reads_both_...).
       - name: Use German regional formats with an English display
         shell: powershell
         run: |
