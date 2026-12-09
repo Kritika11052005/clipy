@@ -42,7 +42,6 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -100,7 +99,19 @@ const rust = spawn(exe, [], { stdio: ["pipe", "pipe", "inherit"] });
 // CI until the job's timeout, so each question gets a deadline.
 const ANSWER_TIMEOUT_MS = 60_000;
 const waiting = [];
-createInterface({ input: rust.stdout }).on("line", (line) => waiting.shift()?.(line));
+// One answer per "\n". Not readline: from Node 24 it also ends a line at
+// U+2028 and U+2029, which serde_json leaves unescaped inside strings, so a
+// generated label holding one split an answer in two.
+let pending = "";
+rust.stdout.setEncoding("utf8");
+rust.stdout.on("data", (chunk) => {
+  pending += chunk;
+  for (let end = pending.indexOf("\n"); end !== -1; end = pending.indexOf("\n")) {
+    const line = pending.slice(0, end);
+    pending = pending.slice(end + 1);
+    waiting.shift()?.(line.endsWith("\r") ? line.slice(0, -1) : line);
+  }
+});
 rust.on("exit", (code, signal) => {
   for (const done of waiting.splice(0)) done(null, `${EXAMPLE} exited (${signal ?? code})`);
 });
