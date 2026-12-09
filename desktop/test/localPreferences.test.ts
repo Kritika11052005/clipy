@@ -10,6 +10,8 @@ import messages from "../src/vendor/i18n/messages/en/desktop.json";
 import { englishT as t } from "../src/lib/messages";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// Model download progress events never fire here; listening is a no-op.
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("../src/lib/i18n", () => ({ useLanguageChoice: () => ({ locale: "en" }) }));
 vi.mock("../src/components/recorder/MeetingSettings", () => ({ MeetingSettings: () => null }));
 
@@ -29,6 +31,8 @@ beforeEach(() => {
   pending = [];
   vi.mocked(invoke).mockImplementation((command, args) => {
     if (command === "get_local_settings") return Promise.resolve(initial()) as ReturnType<typeof invoke>;
+    // The transcription section lists downloadable models on mount; none here.
+    if (command === "local_model_status") return Promise.resolve([]) as ReturnType<typeof invoke>;
     if (command === "save_local_settings") {
       requests.push((args as { settings: SaveLocalSettingsRequest }).settings);
       return new Promise((resolve, reject) => pending.push({ resolve, reject })) as ReturnType<typeof invoke>;
