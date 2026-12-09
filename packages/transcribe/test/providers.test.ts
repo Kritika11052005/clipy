@@ -2499,6 +2499,8 @@ describe("speechmatics", () => {
   const TRANSCRIPT = `${JOB}/transcript?format=json-v2`;
   const REMOVE = `${JOB}?force=true`;
   const calls = () => server!.requests.map((r) => `${r.method} ${r.url}`);
+  /** A timed word in a returned segment. */
+  const w = (startMs: number, endMs: number, text: string) => ({ startMs, endMs, text });
   const word = (start_time: number, end_time: number, content: string, extra: Record<string, unknown> = {}) => ({
     type: "word", start_time, end_time, alternatives: [{ content, ...extra }],
   });
@@ -2530,7 +2532,10 @@ describe("speechmatics", () => {
     const { wavPath } = await audioInput(3);
     const r = await transcribe(wavPath, { kind: "speechmatics", apiKey: KEY, baseUrl: `${server.url}/` });
     expect(r).toEqual({
-      segments: [{ startMs: 125, endMs: 900, text: "¿Qué tal?" }, { startMs: 2250, endMs: 3000, text: "Bien" }],
+      segments: [
+        { startMs: 125, endMs: 900, text: "¿Qué tal?", words: [w(125, 500, "¿Qué"), w(550, 900, "tal?")] },
+        { startMs: 2250, endMs: 3000, text: "Bien", words: [w(2250, 3000, "Bien")] },
+      ],
       engine: "speechmatics:standard", language: "es", gaps: [],
     });
     expect(calls()).toEqual(["POST /v2/jobs", `GET ${JOB}`, `GET ${TRANSCRIPT}`, `DELETE ${REMOVE}`]);
@@ -2573,7 +2578,14 @@ describe("speechmatics", () => {
       ],
     });
     const r = await transcribeSpeechmatics(await audioInput(2), { apiKey: KEY, baseUrl: server.url, model: "melia-1" });
-    expect(r.segments).toEqual([{ startMs: 250, endMs: 1800, text: "確認中 Wi-Fi (new)" }]);
+    expect(r.segments).toEqual([
+      {
+        startMs: 250,
+        endMs: 1800,
+        text: "確認中 Wi-Fi (new)",
+        words: [w(250, 500, "確認"), w(500, 750, "中"), w(750, 1000, "Wi-"), w(1000, 1500, "Fi"), w(1500, 1800, "(new)")],
+      },
+    ]);
     expect(r.language).toBe("ja");
   });
 
@@ -2590,15 +2602,18 @@ describe("speechmatics", () => {
     expect(config.diarization).toBe(diarize ? "speaker" : undefined);
     expect(r.segments).toEqual(
       diarize
-        ? [{ startMs: 0, endMs: 400, text: "Ready?", speaker: "S1" }, { startMs: 500, endMs: 1000, text: "Yes now", speaker: "S2" }]
-        : [{ startMs: 0, endMs: 1000, text: "Ready? Yes now" }],
+        ? [
+            { startMs: 0, endMs: 400, text: "Ready?", speaker: "S1", words: [w(0, 400, "Ready?")] },
+            { startMs: 500, endMs: 1000, text: "Yes now", speaker: "S2", words: [w(500, 800, "Yes"), w(800, 1000, "now")] },
+          ]
+        : [{ startMs: 0, endMs: 1000, text: "Ready? Yes now", words: [w(0, 400, "Ready?"), w(500, 800, "Yes"), w(800, 1000, "now")] }],
     );
   });
 
   it("does not label a word whose speaker was not identified", async () => {
     server = await jobServer({ results: [word(0, 0.3, "Who"), word(0.3, 0.6, "knows")].map((w) => ({ ...w, alternatives: [{ ...w.alternatives[0], speaker: "UU" }] })) });
     const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url, diarize: true });
-    expect(r.segments).toEqual([{ startMs: 0, endMs: 600, text: "Who knows" }]);
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 600, text: "Who knows", words: [w(0, 300, "Who"), w(300, 600, "knows")] }]);
   });
 
   it("returns an empty transcript for an empty result list", async () => {
@@ -2610,7 +2625,7 @@ describe("speechmatics", () => {
   it("keeps the transcript when the job cannot be deleted", async () => {
     server = await jobServer({ results: [word(0, 0.5, "Kept")] }, { [`DELETE ${REMOVE}`]: (res) => json(res, {}, 500) });
     const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
-    expect(r.segments).toEqual([{ startMs: 0, endMs: 500, text: "Kept" }]);
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 500, text: "Kept", words: [w(0, 500, "Kept")] }]);
     expect(calls().at(-1)).toBe(`DELETE ${REMOVE}`);
   });
 
@@ -2666,7 +2681,7 @@ describe("speechmatics", () => {
       },
     });
     const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 1 });
-    expect(r.segments).toEqual([{ startMs: 0, endMs: 800, text: "Ok" }]);
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 800, text: "Ok", words: [w(0, 800, "Ok")] }]);
     expect(polls).toBe(replies.length);
   });
 
