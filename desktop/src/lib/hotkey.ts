@@ -81,3 +81,22 @@ export function appShortcut(code: string, { shift = false, style = hostKeyStyle 
   const parts = style === "mac" ? [...(shift ? ["Shift"] : []), mod] : [mod, ...(shift ? ["Shift"] : [])];
   return formatHotkey([...parts, code].join("+"), style);
 }
+
+export type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
+  isComposing?: boolean;
+  keyCode?: number;
+};
+
+/** Convert a keyboard event into the stored shortcut format, outside IME composition. */
+export function hotkeyFromEvent(event: ShortcutEvent): string | null {
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (["Meta", "Control", "Alt", "Shift"].includes(event.key)) return null;
+  const parts: string[] = [];
+  if (event.metaKey) parts.push("Meta");
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  if (parts.length === 0 || !event.code) return null;
+  parts.push(event.code);
+  return parts.join("+");
+}
