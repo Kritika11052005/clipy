@@ -3,7 +3,8 @@
  * child process (see localWorker.ts). Nothing leaves the machine.
  */
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -109,7 +110,29 @@ function workerPath(): { path: string; execArgv: string[] } {
   const js = fileURLToPath(new URL("./localWorker.js", import.meta.url));
   if (existsSync(js)) return { path: js, execArgv: [] };
   // Running from source (tests): Node 22.18+ strips the type annotations itself.
-  return { path: fileURLToPath(new URL("./localWorker.ts", import.meta.url)), execArgv: ["--no-warnings"] };
+  const ts = fileURLToPath(new URL("./localWorker.ts", import.meta.url));
+  if ((process.features as { typescript?: unknown }).typescript) return { path: ts, execArgv: ["--no-warnings"] };
+  // An older Node (20.19 is supported) cannot run the .ts file, so transpile it
+  // with the package's TypeScript, which is installed whenever source runs.
+  return { path: transpiledWorker(ts), execArgv: [] };
+}
+
+function transpiledWorker(ts: string): string {
+  const typescript = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  const source = readFileSync(ts, "utf8");
+  const out = typescript.transpileModule(source, {
+    compilerOptions: { module: typescript.ModuleKind.ESNext, target: typescript.ScriptTarget.ES2022 },
+  }).outputText;
+  // Under node_modules, so the worker's own require() still finds packages.
+  const dir = fileURLToPath(new URL("../node_modules/.cache/clipy-transcribe/", import.meta.url));
+  const file = `${dir}localWorker-${createHash("sha256").update(out).digest("hex").slice(0, 16)}.mjs`;
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true });
+    // Parallel test files may get here together; a rename never leaves a half-written file.
+    writeFileSync(`${file}.${process.pid}`, out);
+    renameSync(`${file}.${process.pid}`, file);
+  }
+  return file;
 }
 
 export interface PieceAnswer {

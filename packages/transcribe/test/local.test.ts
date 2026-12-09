@@ -435,8 +435,7 @@ describe("local transcription cancellation", () => {
   });
 });
 
-// The worker runs from its TypeScript source here, so Node must strip types.
-describe.runIf(process.features.typescript)("transcribeLocal timeline", () => {
+describe("transcribeLocal timeline", () => {
   it("cuts the last segment at the end of the recording when speech runs to the end", async () => {
     // A 3 s take: "open settings", a pause, then "click save" whose last
     // token starts 0.2 s before the end. Each segment ends 0.4 s after its
