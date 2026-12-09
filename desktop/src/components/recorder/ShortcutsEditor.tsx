@@ -13,7 +13,7 @@ import {
   type TalkKind,
   type TalkSettingsDto,
 } from "../../lib/bridge";
-import { formatHotkey, hotkeyFromEvent, hotkeyKeycaps as keycaps } from "../../lib/hotkey";
+import { formatHotkey, hotkeyKeycaps as keycaps, isImeComposing, shortcutCaptureAction } from "../../lib/hotkey";
 import { Icon, Switch } from "./ui";
 
 /** Rows in order; label and hint are `desktop.shortcuts.rows.<action>`. */
@@ -227,22 +227,18 @@ export function ShortcutsEditor({
   useEffect(() => {
     if (!listening || listening === "show" || listening === "dictate" || busy) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const action = shortcutCaptureAction(e, { canClear: listening !== "stop" });
+      // Composing text never cancels or clears the capture; the IME keeps the key.
+      if (action.kind === "compose") return;
+      if (action.kind === "leave") {
         setListening(null);
         return;
       }
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Escape") {
-        setListening(null);
-        return;
-      }
-      if ((e.key === "Backspace" || e.key === "Delete") && listening !== "stop") {
-        void commit(listening, "");
-        return;
-      }
-      const hotkey = hotkeyFromEvent(e);
-      if (hotkey) void commit(listening, hotkey);
+      if (action.kind === "cancel") setListening(null);
+      else if (action.kind === "clear") void commit(listening, "");
+      else if (action.kind === "set") void commit(listening, action.hotkey);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -286,7 +282,7 @@ export function ShortcutsEditor({
           aria-describedby={[hintId, active ? listeningId : null, describedBy].filter(Boolean).join(" ")}
           onBlur={() => { if (active) onCancel(); }}
           onKeyDown={(event) => {
-            if (!active || event.key !== "Escape") return;
+            if (!active || event.key !== "Escape" || isImeComposing(event.nativeEvent)) return;
             event.preventDefault();
             event.stopPropagation();
             onCancel();

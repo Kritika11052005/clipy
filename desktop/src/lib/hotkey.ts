@@ -87,9 +87,16 @@ export type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ct
   keyCode?: number;
 };
 
+/** True while an input method (IME) owns the key: during composition, and
+ *  for the keydown that confirms or dismisses a candidate. WebKit can clear
+ *  `isComposing` before that keydown and reports it as keyCode 229. */
+export function isImeComposing(event: Pick<ShortcutEvent, "isComposing" | "keyCode">): boolean {
+  return Boolean(event.isComposing) || event.keyCode === 229;
+}
+
 /** Convert a keyboard event into the stored shortcut format, outside IME composition. */
 export function hotkeyFromEvent(event: ShortcutEvent): string | null {
-  if (event.isComposing || event.keyCode === 229) return null;
+  if (isImeComposing(event)) return null;
   if (["Meta", "Control", "Alt", "Shift"].includes(event.key)) return null;
   const parts: string[] = [];
   if (event.metaKey) parts.push("Meta");
@@ -99,4 +106,31 @@ export function hotkeyFromEvent(event: ShortcutEvent): string | null {
   if (parts.length === 0 || !event.code) return null;
   parts.push(event.code);
   return parts.join("+");
+}
+
+/** What a key press does while a shortcut field is listening. */
+export type ShortcutCaptureAction =
+  /** The input method owns the key; leave it alone. */
+  | { kind: "compose" }
+  /** A plain Tab moves focus on and stops listening. */
+  | { kind: "leave" }
+  /** Escape stops listening without a change. */
+  | { kind: "cancel" }
+  /** Backspace or Delete turns the shortcut off. */
+  | { kind: "clear" }
+  /** A modified key becomes the new shortcut. */
+  | { kind: "set"; hotkey: string }
+  /** Anything else is swallowed and ignored. */
+  | { kind: "ignore" };
+
+/** Decides what a key press does during shortcut capture. The IME check comes
+ *  first, so a key that confirms or dismisses composed text can never cancel
+ *  the capture or clear the shortcut. */
+export function shortcutCaptureAction(event: ShortcutEvent, { canClear }: { canClear: boolean }): ShortcutCaptureAction {
+  if (isImeComposing(event)) return { kind: "compose" };
+  if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) return { kind: "leave" };
+  if (event.key === "Escape") return { kind: "cancel" };
+  if (canClear && (event.key === "Backspace" || event.key === "Delete")) return { kind: "clear" };
+  const hotkey = hotkeyFromEvent(event);
+  return hotkey ? { kind: "set", hotkey } : { kind: "ignore" };
 }
