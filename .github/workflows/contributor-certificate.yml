@@ -1,53 +1,61 @@
-# When someone's first pull request is merged, posts the link to their Clipy
-# Open-Source Contributor certificate on it. The certificate page on
-# clipy.online reads the merged pull requests from GitHub, so it exists as
-# soon as the merge does (it can take up to an hour to show), and it has an
-# Add to LinkedIn button. Uses pull_request_target only to get a token that
-# can comment on pull requests from forks: it checks out no code, runs nothing
-# from the pull request, and the comment text is fixed.
+# Posts the link to a contributor's Clipy Open-Source Contributor certificate,
+# with a one-tap Add to LinkedIn link, on their first merged pull request.
+# The certificate page on clipy.online reads the merged pull requests from
+# GitHub, so it exists as soon as the merge does (it can take up to an hour to
+# show). The logic is in .github/scripts/contributor-certificate.mjs.
+#
+# - On every merge: comments if it is the author's first merged pull request.
+# - Run by hand (Actions > Contributor certificate > Run workflow): comments on
+#   the first merged pull request of everyone merged before this bot existed.
+#   "Dry run" is on by default and only lists who would get one.
+#
+# Every comment carries a hidden marker, so nobody is ever commented twice.
+# pull_request_target is used only for a token that can comment on pull
+# requests from forks: the checkout below is this repository's own default
+# branch (never the pull request), it runs nothing from the pull request, and
+# the comment text is fixed.
 name: Contributor certificate
 
 on:
   pull_request_target:
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: only list who would get a certificate comment"
+        type: boolean
+        default: true
 
 permissions:
+  contents: read
   pull-requests: write
+  issues: write
+
+# One group per merged pull request, so a merge never replaces another
+# merge's pending run. The catch-up has its own group and leaves pull requests
+# merged in the last hour to their merge run (timeout below is 30 minutes), so
+# the two never handle the same pull request at once.
+concurrency:
+  group: contributor-certificate-${{ github.event.pull_request.number || 'catch-up' }}
+  cancel-in-progress: false
 
 jobs:
   certificate:
-    name: Post the contributor certificate
+    name: Post contributor certificates
     if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.user.type != 'Bot' &&
-      github.event.pull_request.author_association != 'OWNER' &&
-      github.event.pull_request.author_association != 'MEMBER'
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      NUMBER: ${{ github.event.pull_request.number }}
-      AUTHOR: ${{ github.event.pull_request.user.login }}
-      MERGED_AT: ${{ github.event.pull_request.merged_at }}
+    timeout-minutes: 30
     steps:
-      - name: Comment on a first merged pull request
-        run: |
-          # Earlier merged pull requests from the same person: merged before
-          # this one, or at the same moment with a lower number (a batch merge).
-          earlier=$(gh api -X GET search/issues \
-            -f q="repo:$GH_REPO is:pr is:merged author:$AUTHOR merged:<=$MERGED_AT" \
-            -f per_page=100 \
-            --jq "[.items[] | select(.number != $NUMBER)
-                   | select(.pull_request.merged_at < env.MERGED_AT
-                            or (.pull_request.merged_at == env.MERGED_AT and .number < $NUMBER))]
-                  | length")
-          if [ "$earlier" != "0" ]; then
-            echo "@$AUTHOR already has a certificate ($earlier earlier merged pull requests)."
-            exit 0
-          fi
-          gh pr comment "$NUMBER" --body "Merged, thank you @$AUTHOR! That makes you a Clipy Open-Source Contributor.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
 
-          Your certificate is at https://clipy.online/contributors/$AUTHOR (it can take up to an hour to appear). It has an Add to LinkedIn button that adds it to Licenses & certifications on your profile, issued by Clipy, and it lists every pull request of yours we merge from now on.
-
-          Everyone who has shipped code to Clipy: https://clipy.online/contributors"
+      - name: Comment the certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: node .github/scripts/contributor-certificate.mjs
