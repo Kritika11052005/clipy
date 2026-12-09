@@ -13,7 +13,7 @@ import {
   type TalkKind,
   type TalkSettingsDto,
 } from "../../lib/bridge";
-import { formatHotkey, hotkeyKeycaps as keycaps } from "../../lib/hotkey";
+import { formatHotkey, hotkeyFromEvent, hotkeyKeycaps as keycaps } from "../../lib/hotkey";
 import { Icon, Switch } from "./ui";
 
 /** Rows in order; label and hint are `desktop.shortcuts.rows.<action>`. */
@@ -37,18 +37,6 @@ type WindowsTalkKey = (typeof WINDOWS_TALK_KEYS)[number];
 function talkKeycaps(key: TalkKey, name: (key: NamedTalkKey) => string): string[] {
   if (key === "off") return [];
   return [(NAMED_TALK_KEYS as readonly string[]).includes(key) ? name(key as NamedTalkKey) : key.toUpperCase()];
-}
-
-function hotkeyFromEvent(e: KeyboardEvent): string | null {
-  if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return null;
-  const parts: string[] = [];
-  if (e.metaKey) parts.push("Meta");
-  if (e.ctrlKey) parts.push("Ctrl");
-  if (e.altKey) parts.push("Alt");
-  if (e.shiftKey) parts.push("Shift");
-  if (parts.length === 0) return null;
-  parts.push(e.code);
-  return parts.join("+");
 }
 
 /**
