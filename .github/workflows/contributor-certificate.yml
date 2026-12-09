@@ -1,0 +1,53 @@
+# When someone's first pull request is merged, posts the link to their Clipy
+# Open-Source Contributor certificate on it. The certificate page on
+# clipy.online reads the merged pull requests from GitHub, so it exists as
+# soon as the merge does (it can take up to an hour to show), and it has an
+# Add to LinkedIn button. Uses pull_request_target only to get a token that
+# can comment on pull requests from forks: it checks out no code, runs nothing
+# from the pull request, and the comment text is fixed.
+name: Contributor certificate
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  certificate:
+    name: Post the contributor certificate
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.pull_request.author_association != 'OWNER' &&
+      github.event.pull_request.author_association != 'MEMBER'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      AUTHOR: ${{ github.event.pull_request.user.login }}
+      MERGED_AT: ${{ github.event.pull_request.merged_at }}
+    steps:
+      - name: Comment on a first merged pull request
+        run: |
+          # Earlier merged pull requests from the same person: merged before
+          # this one, or at the same moment with a lower number (a batch merge).
+          earlier=$(gh api -X GET search/issues \
+            -f q="repo:$GH_REPO is:pr is:merged author:$AUTHOR merged:<=$MERGED_AT" \
+            -f per_page=100 \
+            --jq "[.items[] | select(.number != $NUMBER)
+                   | select(.pull_request.merged_at < env.MERGED_AT
+                            or (.pull_request.merged_at == env.MERGED_AT and .number < $NUMBER))]
+                  | length")
+          if [ "$earlier" != "0" ]; then
+            echo "@$AUTHOR already has a certificate ($earlier earlier merged pull requests)."
+            exit 0
+          fi
+          gh pr comment "$NUMBER" --body "Merged, thank you @$AUTHOR! That makes you a Clipy Open-Source Contributor.
+
+          Your certificate is at https://clipy.online/contributors/$AUTHOR (it can take up to an hour to appear). It has an Add to LinkedIn button that adds it to Licenses & certifications on your profile, issued by Clipy, and it lists every pull request of yours we merge from now on.
+
+          Everyone who has shipped code to Clipy: https://clipy.online/contributors"

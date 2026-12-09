@@ -26,6 +26,31 @@ jobs:
         with:
           persist-credentials: false
 
+      # Credits everyone whose pull request was merged since the previous
+      # release (CONTRIBUTING.md promises it). Bots and Clipy's own team are
+      # left out. A failure here only drops the credits, never the release.
+      - name: List the contributors since the last release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          : > "$RUNNER_TEMP/contributors.txt"
+          since=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" \
+            --jq '[.[] | select(.draft | not) | select(.tag_name != env.TAG)] | sort_by(.published_at) | last | .published_at // empty')
+          if [ -z "$since" ]; then
+            echo "No earlier release to count from."
+            exit 0
+          fi
+          gh api -X GET search/issues --paginate \
+            -f q="repo:$GITHUB_REPOSITORY is:pr is:merged merged:>=$since" -f per_page=100 \
+            --jq '.items[]
+                  | select(.user.type != "Bot" and (.user.login | endswith("[bot]") | not))
+                  | select(.author_association != "OWNER" and .author_association != "MEMBER")
+                  | .user.login' \
+            | sort -fu > "$RUNNER_TEMP/contributors.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/contributors.txt") contributors since $since"
+
       - name: Write the release notes
         env:
           TAG: ${{ github.ref_name }}
@@ -36,11 +61,23 @@ jobs:
           git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/whats-new.md"
           node -e '
             const fs = require("fs");
-            const [version, whatsNew, template] = process.argv.slice(1);
+            const [version, whatsNew, template, contributorsFile] = process.argv.slice(1);
             const notes = fs.readFileSync(whatsNew, "utf8").trim() || "See https://clipy.online/changelog";
-            const body = fs.readFileSync(template, "utf8").replaceAll("{{VERSION}}", version).replace("{{WHATS_NEW}}", notes);
+            const logins = fs.existsSync(contributorsFile)
+              ? fs.readFileSync(contributorsFile, "utf8").split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z0-9-]+$/.test(l))
+              : [];
+            const names = logins.map((l) => "@" + l);
+            const list = names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+            const credits = names.length
+              ? "## Thanks\n\nThanks to everyone whose pull requests were merged since the last release: " + list + ".\n\nEvery merged contributor gets a Clipy Open-Source Contributor certificate they can add to LinkedIn: https://clipy.online/contributors"
+              : "";
+            const body = fs.readFileSync(template, "utf8")
+              .replaceAll("{{VERSION}}", version)
+              .replace("{{WHATS_NEW}}", () => notes)
+              .replace("{{CONTRIBUTORS}}", () => credits)
+              .replace(/\n{3,}/g, "\n\n");
             fs.writeFileSync(process.env.RUNNER_TEMP + "/notes.md", body);
-          ' "${TAG#v}" "$RUNNER_TEMP/whats-new.md" .github/release-notes-template.md
+          ' "${TAG#v}" "$RUNNER_TEMP/whats-new.md" .github/release-notes-template.md "$RUNNER_TEMP/contributors.txt"
 
       - name: Publish the release
         env:

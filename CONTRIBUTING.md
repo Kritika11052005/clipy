@@ -46,6 +46,12 @@ examples in `plugins/` are always welcome without one.
   wrong.
 - Every merged pull request is credited by name in the release notes, and
   shows on the contributors graph in the README.
+- Your first merged pull request earns you a Clipy Open-Source Contributor
+  certificate at `clipy.online/contributors/<your-github-login>`. It has an
+  Add to LinkedIn button that adds it to Licenses & certifications on your
+  profile, issued by Clipy, and it lists every pull request of yours we
+  merge. Everyone who has shipped code is at
+  [clipy.online/contributors](https://clipy.online/contributors).
 - Questions are welcome in the issue thread or in
   [Discussions](https://github.com/clipy-recorder/clipy/discussions); answers
   there help the next person too.

@@ -548,8 +548,10 @@ Where help makes the biggest difference right now:
 | Claude Code plugins and skills | Anyone who uses an AI agent daily | [`area: plugins`](https://github.com/clipy-recorder/clipy/issues?q=is%3Aissue+is%3Aopen+label%3A%22area%3A+plugins%22) |
 | Docs, examples and translations | First-time contributors | [`good first issue`](https://github.com/clipy-recorder/clipy/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) |
 
-Every merged pull request is credited in the release notes. Show what your
-agent watched, or ask anything, in
+Every merged pull request is credited in the release notes, and your first
+one earns you a Clipy Open-Source Contributor certificate you can add to
+LinkedIn. See [everyone who has shipped code](https://clipy.online/contributors).
+Show what your agent watched, or ask anything, in
 [Discussions](https://github.com/clipy-recorder/clipy/discussions). Feedback
 on one of the apps rather than the code here? Use the
 [app report form](https://github.com/clipy-recorder/clipy/issues/new?template=app_bug_report.yml).

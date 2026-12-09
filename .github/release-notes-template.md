@@ -18,6 +18,8 @@ Use it without an account, or sign in with Google or email for share links. Free
 
 {{WHATS_NEW}}
 
+{{CONTRIBUTORS}}
+
 ## Clipy Local: the open-source edition
 
 This repository is Clipy Local, the same app at the same version. It turns each take into an AREC file on your own machine: the video, the transcript, the moments that matter and a screenshot of each, ready for any AI agent to read. No account, and with on-device transcription none of your recordings leave your computer.
