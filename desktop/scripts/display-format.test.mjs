@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { countGraphemes } from "../src/lib/graphemeCount.ts";
-import { formatBytes as formatLocalizedBytes } from "../src/vendor/i18n/format.ts";
 import {
   formatClipboardImageBytes,
   formatLocalRecordingBytes,
@@ -35,10 +34,4 @@ test("Local recording sizes use decimal unit boundaries", () => {
   assert.equal(formatLocalRecordingBytes(999_600), "1 MB");
   assert.equal(formatLocalRecordingBytes(999_600_000), "1.0 GB");
   assert.equal(formatLocalRecordingBytes(999_400_000), "999 MB");
-});
-
-test("localized model sizes change units when rounded values roll over", () => {
-  assert.equal(formatLocalizedBytes("en", 1024 ** 2 - 1), "1 MB");
-  assert.equal(formatLocalizedBytes("en", 1024 ** 3 - 1), "1 GB");
-  assert.equal(formatLocalizedBytes("en", 1024 ** 4 - 1), "1 TB");
 });

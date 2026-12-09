@@ -20,7 +20,7 @@
  *
  * Plain TypeScript, no framework import: the extension and desktop use it too.
  */
-import { DEFAULT_LOCALE, LOCALE_INFO, type Locale } from './locales.ts';
+import { DEFAULT_LOCALE, LOCALE_INFO, type Locale } from './locales';
 
 export function intlLocale(locale: Locale | null | undefined): string {
   return LOCALE_INFO[locale ?? DEFAULT_LOCALE]?.intlLocale ?? LOCALE_INFO[DEFAULT_LOCALE].intlLocale;
