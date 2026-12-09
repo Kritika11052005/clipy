@@ -73,8 +73,11 @@ describe("formatBytes", () => {
     expect(formatBytes(0)).toBe("0 KB");
   });
 
-  it("formats 999999 as 1000 KB", () => {
-    expect(formatBytes(999999)).toBe("1000 KB");
+  it("promotes sizes that round up to the next unit", () => {
+    expect(formatBytes(999499)).toBe("999 KB");
+    expect(formatBytes(999999)).toBe("1 MB");
+    expect(formatBytes(999_400_000)).toBe("999 MB");
+    expect(formatBytes(999_600_000)).toBe("1.0 GB");
   });
 
   it("formats 161000000 as 161 MB", () => {
@@ -182,6 +185,25 @@ describe("downloadVerified", () => {
     await expect(downloadVerified(`${server.url}/missing`, join(tempDir(), "x"), sha("x"), "Test model")).rejects.toThrow(
       "Could not download Test model (HTTP 404)",
     );
+  });
+});
+
+describe("invalid local model names", () => {
+  // Inherited from Object.prototype, so a plain `in` check would accept them.
+  const invalidNames = ["constructor", "toString", "hasOwnProperty", "__proto__"] as const;
+
+  it.each(invalidNames)("rejects %s in modelStatus", (name) => {
+    expect(() => modelStatus(name as never, tempDir())).toThrow(`Unknown local model "${name}"`);
+  });
+
+  it.each(invalidNames)("rejects %s in downloadModel", async (name) => {
+    await expect(downloadModel(name as never, { modelDir: tempDir() })).rejects.toThrow(`Unknown local model "${name}"`);
+  });
+
+  it("still accepts the models it defines", () => {
+    for (const name of Object.keys(LOCAL_MODELS)) {
+      expect(modelStatus(name as keyof typeof LOCAL_MODELS, tempDir()).installed).toBe(false);
+    }
   });
 });
 

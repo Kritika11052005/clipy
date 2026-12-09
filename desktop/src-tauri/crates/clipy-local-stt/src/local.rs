@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use crate::audio::{detect_silences, duration_sec, slice_secs, SILENCE_MIN_SEC, SILENCE_NOISE_DB};
 use crate::chunking::{
-    group_tokens_into_segments, plan_chunks, speech_sec_in, to_timeline, tokens_in_core,
-    trim_to_speech, ChunkPlan, ChunkPlanOptions, RelativeSegment,
+    group_tokens_into_segments, merge_chunk_tokens, plan_chunks, speech_sec_in, to_timeline,
+    trim_to_speech, ChunkPlan, ChunkPlanOptions, ChunkTokenResult, RelativeSegment,
 };
 use crate::engine::{PieceAnswer, Recognizer};
 use crate::error::{Result, SttError};
@@ -239,6 +239,9 @@ mod warm {
 
     static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
 
+    #[cfg(test)]
+    pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     fn slot() -> MutexGuard<'static, Option<Slot>> {
         SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -288,6 +291,8 @@ mod warm {
     /// there is one, and gives back a healthy one when dropped.
     pub(super) struct Lease {
         key: Key,
+        // Only a lease that incremented users may release or refill the slot.
+        registered: bool,
         pub(super) worker: Option<Worker>,
     }
 
@@ -300,7 +305,13 @@ mod warm {
                     s.last_used = Instant::now();
                     s.idle.take()
                 }
-                Some(s) if s.users > 0 => None,
+                Some(s) if s.users > 0 => {
+                    return Lease {
+                        key: key.clone(),
+                        registered: false,
+                        worker: None,
+                    };
+                }
                 _ => {
                     *slot = Some(Slot {
                         key: key.clone(),
@@ -313,6 +324,7 @@ mod warm {
             };
             Lease {
                 key: key.clone(),
+                registered: true,
                 worker,
             }
         }
@@ -320,6 +332,9 @@ mod warm {
 
     impl Drop for Lease {
         fn drop(&mut self) {
+            if !self.registered {
+                return;
+            }
             let mut slot = slot();
             let Some(s) = slot.as_mut().filter(|s| s.key == self.key) else {
                 return;
@@ -331,6 +346,97 @@ mod warm {
             }
             drop(slot);
             start_sweeper();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::local::{Decoder, PieceAnswer};
+        use std::sync::{atomic::Ordering, Arc};
+
+        fn key(name: &str) -> Key {
+            Key {
+                model: LocalModelId::EnglishWords,
+                dir: PathBuf::from(name),
+                words: Vec::new(),
+            }
+        }
+
+        fn factory() -> Factory {
+            struct Fake;
+            impl Decoder for Fake {
+                fn decode(&mut self, _: &[f32]) -> Result<PieceAnswer, String> {
+                    Ok(PieceAnswer::default())
+                }
+            }
+            Arc::new(|| Ok(Box::new(Fake)))
+        }
+
+        #[test]
+        fn unregistered_lease_cannot_release_a_later_users_slot() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            let a = Lease::acquire(&key("A"));
+            let b1 = Lease::acquire(&key("B"));
+            drop(a);
+            let b2 = Lease::acquire(&key("B"));
+            drop(b1);
+            assert_eq!(slot().as_ref().unwrap().users, 1, "B2 is still active");
+            let c = Lease::acquire(&key("C"));
+            prewarm(key("C"), factory());
+            assert_eq!(slot().as_ref().unwrap().key, key("B"));
+            drop(c);
+            assert_eq!(slot().as_ref().unwrap().users, 1);
+            drop(b2);
+            assert_eq!(slot().as_ref().unwrap().users, 0);
+            *slot() = None;
+        }
+
+        #[test]
+        fn unregistered_worker_is_stopped_not_cached_in_a_later_slot() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            let a = Lease::acquire(&key("A"));
+            let mut b1 = Lease::acquire(&key("B"));
+            b1.worker = Some(Worker::spawn(factory()).unwrap());
+            let unregistered_stop = b1.worker.as_ref().unwrap().stop.clone();
+            drop(a);
+            let mut b2 = Lease::acquire(&key("B"));
+            drop(b1);
+            assert!(unregistered_stop.load(Ordering::SeqCst));
+            assert!(slot().as_ref().unwrap().idle.is_none());
+            b2.worker = Some(Worker::spawn(factory()).unwrap());
+            let registered_stop = b2.worker.as_ref().unwrap().stop.clone();
+            drop(b2);
+            let reused = Lease::acquire(&key("B"));
+            assert!(Arc::ptr_eq(
+                &reused.worker.as_ref().unwrap().stop,
+                &registered_stop
+            ));
+            assert!(!registered_stop.load(Ordering::SeqCst));
+            drop(reused);
+            *slot() = None;
+            assert!(registered_stop.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn overlapping_registered_leases_release_only_their_own_counts() {
+            let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot() = None;
+            let first = Lease::acquire(&key("A"));
+            let second = Lease::acquire(&key("A"));
+            assert_eq!(slot().as_ref().unwrap().users, 2);
+            drop(first);
+            assert_eq!(slot().as_ref().unwrap().users, 1);
+            prewarm(key("B"), factory());
+            assert_eq!(slot().as_ref().unwrap().key, key("A"));
+            drop(second);
+            assert_eq!(slot().as_ref().unwrap().users, 0);
+            let next = Lease::acquire(&key("B"));
+            assert_eq!(slot().as_ref().unwrap().key, key("B"));
+            drop(next);
+            *slot() = None;
         }
     }
 }
@@ -571,7 +677,7 @@ fn transcribe_pieces_with(
 
     // Token-level merge for models with token times (Parakeet), so a sentence
     // running across a cut is kept once; one segment per piece otherwise (Whisper).
-    let mut timed: Vec<(String, f64)> = Vec::new();
+    let mut token_pieces = Vec::new();
     let mut whole_pieces: Vec<RelativeSegment> = Vec::new();
     let mut gaps: Vec<Gap> = Vec::new();
     let mut langs: HashMap<String, usize> = HashMap::new();
@@ -611,7 +717,11 @@ fn transcribe_pieces_with(
                 });
             }
         } else if !a.tokens.is_empty() && a.timestamps.len() == a.tokens.len() {
-            timed.extend(tokens_in_core(p, &a.tokens, &a.timestamps));
+            token_pieces.push(ChunkTokenResult {
+                plan: *p,
+                tokens: &a.tokens,
+                timestamps: &a.timestamps,
+            });
         } else {
             let text = a.text.trim();
             let (s, e) = trim_to_speech(
@@ -633,7 +743,7 @@ fn transcribe_pieces_with(
             "Local transcription failed on every part of this recording.".into(),
         ));
     }
-    timed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let timed = merge_chunk_tokens(&token_pieces);
     let (tokens, times): (Vec<String>, Vec<f64>) = timed.into_iter().unzip();
     let mut segs = group_tokens_into_segments(&tokens, &times);
     segs.extend(whole_pieces);
@@ -755,6 +865,7 @@ mod tests {
 
     #[test]
     fn a_warm_decoder_is_reused_until_its_words_change() {
+        let _serial = warm::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let builds = Arc::new(AtomicUsize::new(0));
         let counting = |builds: Arc<AtomicUsize>| -> Factory {
             let (inner, _) = factory(None, None);
@@ -794,6 +905,194 @@ mod tests {
             2,
             "new dictionary words load a new decoder"
         );
+    }
+
+    fn boundary_transcript(left_save: f64, right_save: f64) -> Transcript {
+        struct BoundaryDecoder {
+            plans: Vec<ChunkPlan>,
+            call: usize,
+            save: [f64; 2],
+        }
+        impl Decoder for BoundaryDecoder {
+            fn decode(&mut self, _: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                let p = self.plans[self.call];
+                let save = self.save[self.call];
+                self.call += 1;
+                Ok(PieceAnswer {
+                    text: "Click Save now".into(),
+                    tokens: [" Click", " Save", " now"].map(String::from).to_vec(),
+                    timestamps: [129.5, save, 130.5]
+                        .map(|t| t - p.extract_start_sec)
+                        .to_vec(),
+                    lang: None,
+                    segments: Vec::new(),
+                })
+            }
+        }
+        let plans = plan_chunks(&[], 200.0, &chunking_for(LocalModelId::EnglishWords));
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].keep_end_sec, 130.0);
+        let factory: Factory = Arc::new(move || {
+            Ok(Box::new(BoundaryDecoder {
+                plans: plans.clone(),
+                call: 0,
+                save: [left_save, right_save],
+            }) as Box<dyn Decoder>)
+        });
+        transcribe_pieces(
+            &recording(200.0, &[]),
+            LocalModelId::EnglishWords,
+            factory,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn boundary_drift_does_not_drop_a_word() {
+        let t = boundary_transcript(130.02, 129.98);
+        let text = t
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(text, "Click Save now", "{t:?}");
+        assert!(t.gaps.is_empty());
+    }
+
+    #[test]
+    fn boundary_drift_does_not_duplicate_a_word() {
+        let t = boundary_transcript(129.98, 130.02);
+        let text = t
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(text, "Click Save now", "{t:?}");
+        assert!(t.gaps.is_empty());
+    }
+
+    #[test]
+    fn boundary_reconciliation_preserves_failed_empty_and_segment_pieces() {
+        for middle in 0..3 {
+            struct Interrupted {
+                plans: Vec<ChunkPlan>,
+                call: usize,
+                middle: usize,
+            }
+            impl Decoder for Interrupted {
+                fn decode(&mut self, _: &[f32]) -> std::result::Result<PieceAnswer, String> {
+                    let p = self.plans[self.call];
+                    self.call += 1;
+                    if p.index == 1 {
+                        return match self.middle {
+                            0 => Err("synthetic failed speech".into()),
+                            1 => Ok(PieceAnswer::default()),
+                            _ => Ok(PieceAnswer {
+                                segments: vec![RelativeSegment {
+                                    start: 70.0,
+                                    end: 71.0,
+                                    text: "fallback".into(),
+                                }],
+                                ..PieceAnswer::default()
+                            }),
+                        };
+                    }
+                    let (tokens, times) = if p.index == 0 {
+                        (vec![" before", " missing"], vec![129.0, 130.02])
+                    } else {
+                        (vec![" missing", " after"], vec![259.98, 261.0])
+                    };
+                    Ok(PieceAnswer {
+                        tokens: tokens.into_iter().map(String::from).collect(),
+                        timestamps: times.into_iter().map(|t| t - p.extract_start_sec).collect(),
+                        ..PieceAnswer::default()
+                    })
+                }
+            }
+            let plans = plan_chunks(&[], 400.0, &chunking_for(LocalModelId::EnglishWords));
+            let f: Factory = Arc::new(move || {
+                Ok(Box::new(Interrupted {
+                    plans: plans.clone(),
+                    call: 0,
+                    middle,
+                }) as Box<dyn Decoder>)
+            });
+            let t = transcribe_pieces(
+                &recording(400.0, &[]),
+                LocalModelId::EnglishWords,
+                f,
+                &mut |_| {},
+                &CancelToken::new(),
+            )
+            .unwrap();
+            let text = t
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                text,
+                if middle == 2 {
+                    "before fallback after"
+                } else {
+                    "before after"
+                }
+            );
+            if middle == 0 {
+                assert_eq!(t.gaps.len(), 1);
+                assert_eq!((t.gaps[0].start_ms, t.gaps[0].end_ms), (130_000, 260_000));
+            } else {
+                assert!(t.gaps.is_empty());
+            }
+            assert_eq!(t.language.as_deref(), Some("en"));
+        }
+    }
+
+    #[test]
+    fn boundary_without_drift_keeps_the_sentence() {
+        let t = boundary_transcript(130.0, 130.0);
+        assert_eq!(t.segments[0].text, "Click Save now");
+    }
+
+    #[test]
+    fn cancelled_warm_transcription_releases_only_its_lease() {
+        let _serial = warm::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let key = warm::Key {
+            model: LocalModelId::EnglishWords,
+            dir: std::path::PathBuf::from("warm-cancellation-test"),
+            words: Vec::new(),
+        };
+        let active = warm::Lease::acquire(&key);
+        let cancel = CancelToken::new();
+        let (factory, calls) = factory(None, None);
+        let result = transcribe_pieces_with(
+            &recording(6.0, &[]),
+            key.model,
+            factory,
+            Some(&key),
+            &mut |_| cancel.cancel(),
+            &cancel,
+        );
+        assert!(matches!(result, Err(SttError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        drop(active);
+        // A new key can now own and reuse the cache (neither lease leaked).
+        let next = warm::Key {
+            dir: std::path::PathBuf::from("after-cancellation"),
+            ..key
+        };
+        let mut lease = warm::Lease::acquire(&next);
+        let (factory, _) = self::factory(None, None);
+        lease.worker = Some(Worker::spawn(factory).unwrap());
+        let stop = lease.worker.as_ref().unwrap().stop.clone();
+        drop(lease);
+        let reused = warm::Lease::acquire(&next);
+        assert!(Arc::ptr_eq(&reused.worker.as_ref().unwrap().stop, &stop));
     }
 
     #[test]

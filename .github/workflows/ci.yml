@@ -66,9 +66,21 @@ jobs:
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
 
   packages:
-    name: Packages (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: Packages (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Every OS on Node 24, plus the oldest supported Node (20.19) on Linux.
+    # What breaks on an older Node (a missing API) rarely depends on the OS,
+    # so 20.19 on macOS and Windows as well would add two slow jobs to every
+    # pull request for little extra coverage.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, node: '24' }
+          - { os: ubuntu-24.04, node: '20.19' }
+          - { os: macos-15, node: '24' }
+          - { os: windows-latest, node: '24' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,13 +90,24 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install ffmpeg on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install ffmpeg
+
+      - name: Install ffmpeg on Windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress --yes
 
       # With ffmpeg (x11grab, libx264), Xvfb and XTest present the capture
       # tests also record a real virtual display.
       - name: Install ffmpeg and a virtual display
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libxtst6
@@ -132,6 +155,44 @@ jobs:
           printf 'SHERPA_ONNX_ARCHIVE_DIR=%s\n' "$archive_dir" >> "$GITHUB_ENV"
 
       - run: cargo clippy --locked --all-targets -- -D warnings
+
+  # Holds the Rust moment planner (clipy-local-moments) to the TypeScript one
+  # in packages/moments on generated recordings. The seeds are fixed, so every
+  # run checks the same inputs and a failure reproduces locally with the same
+  # command. A difference prints the shrunk input and fails the job.
+  moments-parity:
+    name: Moments parity (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+
+      - run: pnpm install --frozen-lockfile
+
+      # The script builds the crate's plan_rules and plan_with_model examples.
+      - name: Rules path
+        run: |
+          node packages/moments/scripts/parity-fuzz.mjs --cases 2000 --seed 1
+          node packages/moments/scripts/parity-fuzz.mjs --cases 2000 --seed 2 --chaos
+
+      - name: Model path
+        run: |
+          node packages/moments/scripts/parity-fuzz.mjs --cases 1000 --seed 1 --model
+          node packages/moments/scripts/parity-fuzz.mjs --cases 1000 --seed 2 --model --chaos
 
   desktop-macos:
     name: Clipy Local (macOS)
@@ -403,6 +464,19 @@ jobs:
           $line = node scripts/stage-sherpa-onnx.mjs | Where-Object { $_ -like 'SHERPA_ONNX_ARCHIVE_DIR=*' }
           if (-not $line) { throw "stage-sherpa-onnx.mjs did not print SHERPA_ONNX_ARCHIVE_DIR" }
           $line | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Windows keeps the display language and the regional format apart. Run
+      # the tests with German formats under the runner's English display, so
+      # a language read from only one of them fails
+      # (local::tests::system_language_reads_both_...).
+      - name: Use German regional formats with an English display
+        shell: powershell
+        run: |
+          Set-Culture de-DE
+          $format = powershell -NoProfile -Command '(Get-Culture).Name'
+          $display = powershell -NoProfile -Command '(Get-UICulture).Name'
+          "Regional format: $format, display language: $display"
+          if ($format -ne 'de-DE') { throw "The regional format is $format, not de-DE" }
 
       - name: Rust tests
         working-directory: desktop/src-tauri

@@ -241,7 +241,8 @@ export function parseAvfoundationDevices(text: string): AvfoundationDevices {
     else if (/AVFoundation audio devices/i.test(line)) section = "audio";
     else if (section) {
       const m = /\]\s*\[(\d+)\]\s+(.+?)\s*$/.exec(line);
-      if (m) out[section].push({ index: Number(m[1]), name: m[2] });
+      // FFmpeg 9.1 appends "[uid:...]" and "[serial:...]" tags after the name.
+      if (m) out[section].push({ index: Number(m[1]), name: m[2].replace(/(?:\s+\[(?:uid|serial):[^\]]*\])+$/, "") });
     }
   }
   return out;

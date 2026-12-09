@@ -52,6 +52,29 @@
 	It is the quickest way to get a feel for Clipy. Record a bug, share the link, and see how your team and your AI agent act on it. Free to start.
 </p>
 
+## Table of contents
+
+- [Give your AI agent eyes in 30 seconds](#give-your-ai-agent-eyes-in-30-seconds)
+- [How it works](#how-it-works)
+- [What Clipy is](#what-clipy-is)
+- [Watch: Clipy open source in 90 seconds](#watch-clipy-open-source-in-90-seconds)
+- [Why Clipy](#why-clipy)
+- [Screenshots](#screenshots)
+- [Get Clipy](#get-clipy)
+- [Record with the Clipy app](#record-with-the-clipy-app)
+- [Try Clipy and help shape it](#try-clipy-and-help-shape-it)
+- [Self-hosting](#self-hosting)
+  - [Troubleshooting](#troubleshooting)
+  - [Deployment options](#deployment-options)
+  - [Build the desktop app](#build-the-desktop-app)
+- [Drive it from an agent](#drive-it-from-an-agent)
+- [Try the moment planner](#try-the-moment-planner)
+- [What is in this repository](#what-is-in-this-repository)
+- [Where your data goes](#where-your-data-goes)
+- [FAQ](#faq)
+- [Contribute](#contribute)
+- [License](#license)
+
 ## Give your AI agent eyes in 30 seconds
 
 In Claude Code:
@@ -306,6 +329,24 @@ clipy local status
 clipy record --local --mic
 ```
 
+On Windows, set the same variables in PowerShell:
+
+```powershell
+$env:CLIPY_MODEL_PROVIDER = "ollama"
+$env:CLIPY_MODEL = "qwen2.5:3b"
+clipy local status
+clipy record --local --mic
+```
+
+Or in Command Prompt:
+
+```bat
+set CLIPY_MODEL_PROVIDER=ollama
+set CLIPY_MODEL=qwen2.5:3b
+clipy local status
+clipy record --local --mic
+```
+
 For LM Studio or a custom endpoint, see the [provider settings](packages/config/README.md).
 
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
@@ -419,7 +460,7 @@ see how `planMoments` is called.
 | `packages/moments` | Picks the moments worth a screenshot. Rules on your machine find highlights, drawings, clicks and pauses; with a model it also finds what you pointed at while talking. |
 | `packages/config` | Settings: which model picks spoken moments and how recordings are transcribed, from a config file and env vars. |
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
-| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai. |
+| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini, Rev.ai or Speechmatics. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
 | `plugins/record` | The Claude Code plugin that records your screen through the Clipy app (Mac, Windows) or Clipy Local (also Linux) so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
@@ -438,7 +479,7 @@ running on your machine with Ollama or LM Studio.
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |
-| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. |
+| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini, Rev.ai or Speechmatics) | The audio goes to that provider, under its terms. Speechmatics uses its EU1 endpoint, and Clipy asks it to delete the job (audio and transcript) when the run ends. |
 | Watching an X post (`/watch` or `clipy context import <x-post-url>`) | The post's id goes to X's public embed service, and the video is downloaded from X to your machine. No X account is used, and nothing goes to Clipy. |
 | Meeting notes from a model provider | The meeting transcript, with speaker names, goes to that provider, under its terms. With Ollama or LM Studio, nothing leaves your machine. See [meeting notes](docs/meetings.md#where-your-data-goes). |
 

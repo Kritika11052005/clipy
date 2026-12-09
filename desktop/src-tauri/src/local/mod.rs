@@ -240,6 +240,11 @@ const MOMENT_SOURCES: [&str; 7] = ["spoken", "fused", "flare", "draw", "click", 
 /// segment and a key moment with a frame, as the CLI's local pipeline does
 /// for notes (cli/src/local/pipeline.ts narrationSegments/narrationMoments).
 pub(crate) const AGENT_MARKS: &str = "agent-marks.json";
+/// Agent marks stay within the hosted narration contract, including journals
+/// recovered after an interrupted Local take.
+pub(crate) const MAX_AGENT_MARKS: usize = 200;
+pub(crate) const MAX_AGENT_MARK_CHARS: usize = 1000;
+const MAX_AGENT_MARK_JOURNAL_BYTES: u64 = 1_500_000;
 /// The title and description an agent gave at start, written before Stop so
 /// every AREC of the take (Preparing included) carries them.
 pub(crate) const AGENT_DETAILS: &str = "agent-details.json";
@@ -1081,6 +1086,62 @@ pub(crate) fn save_agent_marks(dir: &Path, notes: &[NarrationNote]) -> Result<()
     write_json(&dir.join(AGENT_MARKS), &notes)
 }
 
+/// Restore a synced JSONL journal into a Local take before its processing is
+/// retried. The JSON array is the commit marker: if it is valid, the complete
+/// mark set was already saved before a crash and the journal is redundant.
+/// Otherwise, valid journal lines are replayed; an incomplete final line is
+/// ignored so one torn append cannot discard earlier marks.
+pub(crate) fn recover_agent_mark_journal(dir: &Path, journal: &Path) -> Result<usize> {
+    let target = dir.join(AGENT_MARKS);
+    match std::fs::read(&target) {
+        Ok(bytes) => {
+            if serde_json::from_slice::<Vec<NarrationNote>>(&bytes).is_ok() {
+                std::fs::remove_file(journal)?;
+                return Ok(0);
+            }
+            bail!("{} exists but is not valid JSON; kept the agent mark journal", target.display());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let metadata = std::fs::metadata(journal)?;
+    if metadata.len() > MAX_AGENT_MARK_JOURNAL_BYTES {
+        bail!("agent mark journal is larger than the safe recovery limit");
+    }
+    let bytes = std::fs::read(journal)?;
+    let mut notes = Vec::new();
+    let mut unreadable_lines = 0;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(mut note) = serde_json::from_slice::<NarrationNote>(line) else {
+            tracing::warn!("skipping an unreadable line in an interrupted agent mark journal");
+            unreadable_lines += 1;
+            continue;
+        };
+        note.text = note.text.chars().take(MAX_AGENT_MARK_CHARS).collect();
+        if note.text.trim().is_empty() {
+            continue;
+        }
+        if notes.len() == MAX_AGENT_MARKS {
+            tracing::warn!("agent mark journal exceeded the per-session mark limit; extra marks skipped");
+            break;
+        }
+        notes.push(note);
+    }
+
+    if notes.is_empty() && unreadable_lines > 0 {
+        bail!("agent mark journal had no readable marks; kept it for recovery");
+    }
+    if !notes.is_empty() {
+        save_agent_marks(dir, &notes)?;
+    }
+    std::fs::remove_file(journal)?;
+    Ok(notes.len())
+}
+
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 pub(crate) struct AgentDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1707,10 +1768,79 @@ pub(crate) fn system_language() -> Option<String> {
         .filter(|language| !language.is_empty())
 }
 
-/// The user's locale (`en-US`), or `None` when it cannot be read. Settings →
-/// Transcription recommends a model by it on Windows.
+/// The user's language for transcription (`de-DE`), or `None` when it
+/// cannot be read. Settings → Transcription recommends a model by it, a fresh
+/// Clipy Local install picks its model by it, and the cloud stream gets it as
+/// its locale. Windows keeps the display language and the regional format
+/// apart, and either can be the language someone speaks: an English speaker
+/// in Germany keeps German formats, a German speaker may run Windows in
+/// English. The English-only model is wrong for one of them and the
+/// all-languages model works for both, so English is reported only when
+/// neither says otherwise (`pick_language`).
 #[cfg(target_os = "windows")]
 pub(crate) fn system_language() -> Option<String> {
+    pick_language(display_language(), regional_format())
+}
+
+/// The display language unless it is English, then the regional format unless
+/// it is English, then whichever exists.
+#[cfg(any(target_os = "windows", test))]
+fn pick_language(display: Option<String>, format: Option<String>) -> Option<String> {
+    let english = |tag: &String| {
+        tag.split(['-', '_'])
+            .next()
+            .is_some_and(|primary| primary.eq_ignore_ascii_case("en"))
+    };
+    match (display, format) {
+        (Some(display), _) if !english(&display) => Some(display),
+        (_, Some(format)) if !english(&format) => Some(format),
+        (display, format) => display.or(format),
+    }
+}
+
+/// The first of the user's display languages (`GetUserPreferredUILanguages`).
+#[cfg(target_os = "windows")]
+fn display_language() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Globalization::GetUserPreferredUILanguages;
+    // Names (`en-US`) rather than LANGIDs.
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks only for the size, in UTF-16 units. A failed
+    // call leaves `len` at zero.
+    let _ = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, PWSTR::null(), &mut len)
+    };
+    if len == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; usize::try_from(len).ok()?];
+    // SAFETY: the buffer holds `len` units, the size the first call reported.
+    // A failed call leaves it zeroed, which reads as no language.
+    let _ = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    first_language(&buffer)
+}
+
+/// The first name in a `GetUserPreferredUILanguages` buffer: names one after
+/// another, each ending in NUL, the list ending in an empty one.
+#[cfg(any(target_os = "windows", test))]
+fn first_language(buffer: &[u16]) -> Option<String> {
+    let first = buffer.split(|&unit| unit == 0).next()?;
+    let language = String::from_utf16(first).ok()?;
+    (!language.is_empty()).then_some(language)
+}
+
+/// The user's regional format (`de-DE`): dates, numbers and currency.
+#[cfg(target_os = "windows")]
+fn regional_format() -> Option<String> {
     use windows::Win32::Globalization::GetUserDefaultLocaleName;
     // LOCALE_NAME_MAX_LENGTH is 85, terminator included.
     let mut buffer = [0u16; 85];
@@ -3303,6 +3433,71 @@ mod tests {
         assert!(!transcript_needs_retry(dir.path()));
     }
 
+    /// CI runs the Windows tests with German regional formats under the
+    /// runner's English display, the case where reading only one of the two
+    /// settings picks the wrong model for someone.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn system_language_reads_both_the_display_language_and_the_regional_format() {
+        let culture = |command: &str| {
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .output()
+                .expect("Windows PowerShell runs");
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!name.is_empty()).then_some(name)
+        };
+        let expected = pick_language(
+            culture("(Get-UICulture).Name"),
+            culture("(Get-Culture).Name"),
+        )
+        .expect("Windows gives a language");
+        let language = system_language().expect("Windows gives a language");
+        let primary = |tag: &str| {
+            tag.split(['-', '_'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        assert_eq!(primary(&language), primary(&expected));
+    }
+
+    #[test]
+    fn english_is_reported_only_when_neither_setting_says_otherwise() {
+        let pick = |display: Option<&str>, format: Option<&str>| {
+            pick_language(display.map(str::to_string), format.map(str::to_string))
+        };
+        // English display, German formats: the speaker may be German.
+        assert_eq!(pick(Some("en-US"), Some("de-DE")).as_deref(), Some("de-DE"));
+        // German display, English formats.
+        assert_eq!(pick(Some("de-DE"), Some("en-US")).as_deref(), Some("de-DE"));
+        // Both non-English: the display language wins.
+        assert_eq!(pick(Some("fr-FR"), Some("de-DE")).as_deref(), Some("fr-FR"));
+        assert_eq!(pick(Some("en-GB"), Some("en-US")).as_deref(), Some("en-GB"));
+        assert_eq!(pick(None, Some("hi-IN")).as_deref(), Some("hi-IN"));
+        assert_eq!(pick(Some("EN_us"), None).as_deref(), Some("EN_us"));
+        assert_eq!(pick(None, None), None);
+    }
+
+    #[test]
+    fn the_first_display_language_is_read_from_the_windows_list() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            first_language(&units("en-US\0de-DE\0\0")).as_deref(),
+            Some("en-US")
+        );
+        assert_eq!(
+            first_language(&units("hi-IN\0\0")).as_deref(),
+            Some("hi-IN")
+        );
+        assert_eq!(first_language(&units("fr-FR")).as_deref(), Some("fr-FR"));
+        // No display language: the caller falls back to the regional format.
+        assert_eq!(first_language(&units("\0\0")), None);
+        assert_eq!(first_language(&[]), None);
+        // A lone surrogate is not a language name.
+        assert_eq!(first_language(&[0xD800, 0]), None);
+    }
+
     #[test]
     fn meeting_notes_are_linked_from_the_arec_once() {
         let doc = "## Metadata\n\n- Full transcript: [transcript.json](transcript.json)\n- Recording metadata: [metadata.json](metadata.json)\n";
@@ -3363,6 +3558,32 @@ mod tests {
             start_ms,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn recovers_valid_journal_lines_and_ignores_a_torn_final_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("marks.jsonl");
+        let first = serde_json::to_string(&note(1_500, "Clicked Save")).unwrap();
+        std::fs::write(&journal, format!("{first}\n{{\"startMs\":2")).unwrap();
+
+        assert_eq!(recover_agent_mark_journal(dir.path(), &journal).unwrap(), 1);
+        assert_eq!(read_agent_marks(dir.path()), vec![note(1_500, "Clicked Save")]);
+        assert!(!journal.exists(), "a successful replay consumes the journal");
+    }
+
+    #[test]
+    fn recovery_is_idempotent_after_the_json_commit_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("marks.jsonl");
+        let committed = note(1_500, "Clicked Save");
+        let later = note(2_000, "Opened Settings");
+        save_agent_marks(dir.path(), std::slice::from_ref(&committed)).unwrap();
+        std::fs::write(&journal, format!("{}\n", serde_json::to_string(&later).unwrap())).unwrap();
+
+        assert_eq!(recover_agent_mark_journal(dir.path(), &journal).unwrap(), 0);
+        assert_eq!(read_agent_marks(dir.path()), vec![committed]);
+        assert!(!journal.exists());
     }
 
     #[test]
