@@ -299,23 +299,23 @@ fn recover_local_mark_journals_in(data_dir: &Path) -> anyhow::Result<usize> {
     Ok(recovered)
 }
 
+/// Runs before the agent bridge starts listening, so no new session can
+/// have created a journal yet: a session started right at launch can never
+/// have its journal taken for an interrupted take. Only a few small files are
+/// read, so it runs inline; the library sweep that follows stays off the main
+/// thread.
 pub fn recover_local_mark_journals_on_launch<R: tauri::Runtime>(app: &AppHandle<R>) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let recovery_app = app.clone();
-        match tauri::async_runtime::spawn_blocking(move || {
-            let data_dir = recovery_app.path().app_data_dir()?;
-            recover_local_mark_journals_in(&data_dir)
-        })
-        .await
-        {
-            Ok(Ok(count)) if count > 0 => tracing::info!(count, "recovered agent narration marks from interrupted Local takes"),
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!("agent mark recovery skipped at launch: {error:#}"),
-            Err(error) => tracing::warn!("agent mark recovery task failed at launch: {error}"),
-        }
-        crate::local::sweep_on_launch(&app);
-    });
+    match app
+        .path()
+        .app_data_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|data_dir| recover_local_mark_journals_in(&data_dir))
+    {
+        Ok(count) if count > 0 => tracing::info!(count, "recovered agent narration marks from interrupted Local takes"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!("agent mark recovery skipped at launch: {error:#}"),
+    }
+    crate::local::sweep_on_launch(app);
 }
 
 /// If a prior [`clear_session_for`] flagged an app-side stop, consume it and
