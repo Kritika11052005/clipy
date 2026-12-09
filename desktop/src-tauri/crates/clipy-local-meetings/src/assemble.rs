@@ -179,33 +179,36 @@ fn has_english_negation(value: &str) -> bool {
 fn is_echo(seg: &TrackSegment, input: &Input) -> bool {
     let words = text::content_words(&seg.text);
     if words.len() >= ECHO_TEXT_MIN_WORDS {
-        // A similar line with different explicit negation is evidence against
-        // echo, even if envelope correlation is high. Keep ambiguous speech.
-        let negated = has_english_negation(&seg.text);
-        for call in input.call.iter().filter(|c| {
-            c.start_ms <= seg.end_ms + ECHO_WINDOW_MS && c.end_ms + ECHO_WINDOW_MS >= seg.start_ms
-        }) {
-            let call_words = text::content_words(&call.text);
-            let call_set = call_words.iter().map(String::as_str).collect();
-            if text::containment(&words, &call_set).1 >= ECHO_TEXT_SHARE
-                && negated != has_english_negation(&call.text)
-            {
-                return false;
-            }
-        }
-        let near: HashSet<String> = input
+        let nearby: Vec<&TrackSegment> = input
             .call
             .iter()
             .filter(|c| {
                 c.start_ms <= seg.end_ms + ECHO_WINDOW_MS
                     && c.end_ms + ECHO_WINDOW_MS >= seg.start_ms
             })
-            .flat_map(|c| text::content_words(&c.text))
             .collect();
-        let near: HashSet<&str> = near.iter().map(String::as_str).collect();
-        let (_, share) = text::containment(&words, &near);
-        if share >= ECHO_TEXT_SHARE {
-            return true;
+        // A similar call line with different explicit negation ("I approve"
+        // against "I do not approve") is a reply, not an echo, so the text
+        // match does not decide. The level check below still runs.
+        let negated = has_english_negation(&seg.text);
+        let contrary = nearby.iter().any(|c| {
+            if negated == has_english_negation(&c.text) {
+                return false;
+            }
+            let call_words = text::content_words(&c.text);
+            let call_set: HashSet<&str> = call_words.iter().map(String::as_str).collect();
+            text::containment(&words, &call_set).1 >= ECHO_TEXT_SHARE
+        });
+        if !contrary {
+            let near: HashSet<String> = nearby
+                .iter()
+                .flat_map(|c| text::content_words(&c.text))
+                .collect();
+            let near: HashSet<&str> = near.iter().map(String::as_str).collect();
+            let (_, share) = text::containment(&words, &near);
+            if share >= ECHO_TEXT_SHARE {
+                return true;
+            }
         }
     }
     if let (Some(mic), Some(call)) = (input.mic_level, input.call_level) {
@@ -601,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_nearby_text_is_not_overridden_by_envelopes_or_other_lines() {
+    fn conflicting_text_leaves_the_decision_to_the_envelopes() {
         let positive = "We approve moving the production database migration to Friday.";
         let negative = "We do not approve moving the production database migration to Friday.";
         let mic = [seg(4100, 7000, negative)];
@@ -622,7 +625,9 @@ mod tests {
             level::follow_score(&independent, &call_level, 4100, 7000).unwrap()
                 < level::ECHO_CORRELATION
         );
-        for mic_level in [&call_level, &independent] {
+        // The negation guard only stops the text match from calling the line
+        // an echo; a mic that follows the call's envelope is still one.
+        for (mic_level, dropped) in [(&call_level, 1), (&independent, 0)] {
             for extra in [false, true] {
                 let mut call = vec![seg(1000, 4000, positive)];
                 if extra {
@@ -635,11 +640,13 @@ mod tests {
                     call_level: Some(&call_level),
                     ..Default::default()
                 });
-                assert_eq!(m.echo_dropped, 0);
-                assert!(m
-                    .utterances
-                    .iter()
-                    .any(|u| u.speaker == YOU && u.text == negative));
+                assert_eq!(m.echo_dropped, dropped, "extra line: {extra}");
+                assert_eq!(
+                    m.utterances
+                        .iter()
+                        .any(|u| u.speaker == YOU && u.text == negative),
+                    dropped == 0
+                );
             }
         }
         // Without similar contrary text the independent envelope path still works.
