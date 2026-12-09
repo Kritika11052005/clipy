@@ -309,8 +309,9 @@ clipy record --local --mic
 On Windows, set the same variables in PowerShell:
 
 ```powershell
-$env:CLIPY_MODEL_PROVIDER = "ollama"        # or: lmstudio, custom
-$env:CLIPY_MODEL = "your-model-name"        # the model you pulled
+$env:CLIPY_MODEL_PROVIDER = "ollama"
+$env:CLIPY_MODEL = "qwen2.5:3b"
+clipy local status
 clipy record --local --mic
 ```
 
@@ -318,7 +319,8 @@ Or in Command Prompt:
 
 ```bat
 set CLIPY_MODEL_PROVIDER=ollama
-set CLIPY_MODEL=your-model-name
+set CLIPY_MODEL=qwen2.5:3b
+clipy local status
 clipy record --local --mic
 ```
 
