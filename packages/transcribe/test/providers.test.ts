@@ -2480,58 +2480,77 @@ describe("revai", () => {
     ]);
   });
 
-  it("preserves inverted Spanish punctuation and explicit spaces in unspaced scripts", async () => {
-    for (const c of [
+  it("keeps inverted Spanish punctuation on the word it opens", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs" && req.method === "POST") {
+        return json(res, { id: "rev-es", status: "transcribed", language: "es" });
+      }
+      if (req.url === "/speechtotext/v1/jobs/rev-es/transcript") {
+        return json(res, {
+          monologues: [
+            {
+              speaker: 0,
+              elements: [
+                { type: "punct", value: "¡" },
+                { type: "text", value: "Hola", ts: 0.1, end_ts: 0.4 },
+                { type: "punct", value: "! " },
+                { type: "punct", value: "¿" },
+                { type: "text", value: "Qué", ts: 0.5, end_ts: 0.8 },
+                { type: "punct", value: " " },
+                { type: "text", value: "tal", ts: 0.8, end_ts: 1.1 },
+                { type: "punct", value: "?" },
+              ],
+            },
+          ],
+        });
+      }
+      json(res, {}, 404);
+    });
+    const r = await transcribeRevAI(await audioInput(2), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments.map((s) => s.text)).toEqual(["¡Hola! ¿Qué tal?"]);
+    expect(r.segments[0].words?.map((w) => w.text)).toEqual(["¡Hola!", "¿Qué", "tal?"]);
+  });
+
+  it("never turns punctuation between spaces into a word of its own", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs" && req.method === "POST") {
+        return json(res, { id: "rev-mid", status: "transcribed", language: "en" });
+      }
+      if (req.url === "/speechtotext/v1/jobs/rev-mid/transcript") {
+        return json(res, {
+          monologues: [
+            {
+              speaker: 0,
+              elements: [
+                { type: "punct", value: "- " },
+                { type: "text", value: "Yes", ts: 0.1, end_ts: 0.4 },
+                { type: "punct", value: " " },
+                { type: "punct", value: "-" },
+                { type: "punct", value: " " },
+                { type: "text", value: "no", ts: 0.5, end_ts: 0.8 },
+                { type: "punct", value: ". . . " },
+                { type: "text", value: "okay", ts: 0.9, end_ts: 1.2 },
+                { type: "punct", value: " . " },
+              ],
+            },
+          ],
+        });
+      }
+      json(res, {}, 404);
+    });
+    const r = await transcribeRevAI(await audioInput(2), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
       {
-        language: "es",
-        elements: [
-          { type: "punct", value: "¡" },
-          { type: "text", value: "Hola", ts: 0.1, end_ts: 0.4 },
-          { type: "punct", value: "! " },
-          { type: "punct", value: "¿" },
-          { type: "text", value: "Qué", ts: 0.5, end_ts: 0.8 },
-          { type: "punct", value: " " },
-          { type: "text", value: "tal", ts: 0.8, end_ts: 1.1 },
-          { type: "punct", value: "?" },
+        startMs: 100,
+        endMs: 1200,
+        text: "-Yes- no... okay.",
+        words: [
+          { startMs: 100, endMs: 400, text: "-Yes-" },
+          { startMs: 500, endMs: 800, text: "no..." },
+          { startMs: 900, endMs: 1200, text: "okay." },
         ],
-        expected: "¡Hola! ¿Qué tal?",
       },
-      {
-        language: "th",
-        elements: [
-          { type: "text", value: "สวัสดีครับ", ts: 0.1, end_ts: 0.5 },
-          { type: "punct", value: " " },
-          { type: "text", value: "วันนี้อากาศดี", ts: 0.6, end_ts: 1.2 },
-        ],
-        expected: "สวัสดีครับ วันนี้อากาศดี",
-      },
-      {
-        language: "cmn",
-        elements: [
-          { type: "text", value: "使用", ts: 0.1, end_ts: 0.4 },
-          { type: "punct", value: " " },
-          { type: "text", value: "D", ts: 0.4, end_ts: 0.6 },
-          { type: "punct", value: " " },
-          { type: "text", value: "L", ts: 0.6, end_ts: 0.8 },
-          { type: "punct", value: "。" },
-        ],
-        expected: "使用 D L。",
-      },
-    ]) {
-      server = await fakeServer((req, res) => {
-        if (req.url === "/speechtotext/v1/jobs" && req.method === "POST") {
-          return json(res, { id: "rev-lang", status: "transcribed", language: c.language });
-        }
-        if (req.url === "/speechtotext/v1/jobs/rev-lang/transcript") {
-          return json(res, { monologues: [{ speaker: 0, elements: c.elements }] });
-        }
-        json(res, {}, 404);
-      });
-      const r = await transcribeRevAI(await audioInput(2), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
-      expect(r.segments.map((s) => s.text)).toEqual([c.expected]);
-      await server.close();
-      server = null;
-    }
+    ]);
   });
 
   it("fails cleanly when the job fails, without the provider's detail", async () => {

@@ -74,14 +74,29 @@ export interface RevAILimits {
 /** Opening brackets, quotes, Spanish inverted marks and currency symbols that belong on the word after them. */
 const TRAILING_OPEN_PUNCT = /([\p{Ps}\p{Pi}¿¡\p{Sc}]+)$/u;
 
+/**
+ * Split the punctuation between two elements into the part that closes the
+ * element before it and the part that opens the element after it. After a
+ * space everything opens the next word; without one only a run of opening
+ * marks does. Whitespace is dropped: the closing part is glued to the word
+ * before, so punctuation never becomes a word of its own.
+ */
+function splitPunctuation(pending: string): { closing: string; opening: string } {
+  const lastSpace = pending.search(/\s\S*$/);
+  if (lastSpace >= 0) {
+    return { closing: pending.slice(0, lastSpace).replace(/\s+/g, ""), opening: pending.slice(lastSpace + 1) };
+  }
+  const open = TRAILING_OPEN_PUNCT.exec(pending);
+  return open ? { closing: pending.slice(0, open.index), opening: open[1] } : { closing: pending, opening: "" };
+}
+
 function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diarize = false): TimedWord[] {
   const words: TimedWord[] = [];
   for (const monologue of monologues ?? []) {
     const speaker = speakerField(monologue.speaker, diarize);
-    const startOfMonologue = words.length;
+    // The word the pending punctuation follows, if the element before it was a word.
     let afterWord: TimedWord | undefined;
     let pending = "";
-    let spaceCarry = false;
     let seenElement = false;
     for (const el of monologue.elements ?? []) {
       if (el.type === "punct") {
@@ -98,57 +113,32 @@ function extractWords(monologues: z.infer<typeof Transcript>["monologues"], diar
         Number.isFinite(el.end_ts)
       ) {
         let prefix = "";
-        const hasSpace = /\s/.test(pending);
-        if (hasSpace) {
-          const parts = pending.split(/\s+/);
-          if (afterWord && parts[0]) afterWord.text += parts[0];
-          if (afterWord) {
-            for (const mid of parts.slice(1, -1)) {
-              if (mid) words.push({ start: afterWord.end, end: afterWord.end, text: mid, separatorBefore: " ", ...speaker });
-            }
-          }
-          prefix = parts[parts.length - 1];
-        } else if (pending) {
-          if (afterWord) {
-            const open = TRAILING_OPEN_PUNCT.exec(pending);
-            const closing = open ? pending.slice(0, open.index) : pending;
-            if (closing) afterWord.text += closing;
-            prefix = open ? open[1] : "";
-          } else if (!seenElement) {
-            prefix = pending;
-          } else {
-            prefix = TRAILING_OPEN_PUNCT.exec(pending)?.[1] ?? "";
-          }
+        if (afterWord) {
+          const { closing, opening } = splitPunctuation(pending);
+          afterWord.text += closing;
+          prefix = opening;
+        } else if (!seenElement) {
+          // Punctuation before the monologue's first word opens it.
+          prefix = pending.replace(/\s+/g, "");
+        } else {
+          // After an unknown element its closing punctuation goes with it.
+          prefix = splitPunctuation(pending).opening;
         }
-        const separatorBefore = (hasSpace || spaceCarry) && words.length > startOfMonologue ? " " : undefined;
         const start = Math.max(0, el.ts);
-        const word: TimedWord = {
-          start,
-          end: Math.max(el.end_ts, start),
-          text: prefix + el.value,
-          ...speaker,
-          ...(separatorBefore ? { separatorBefore } : {}),
-        };
+        const word: TimedWord = { start, end: Math.max(el.end_ts, start), text: prefix + el.value, ...speaker };
         words.push(word);
         afterWord = word;
         seenElement = true;
-        spaceCarry = false;
         pending = "";
         continue;
       }
-      if (afterWord && pending) {
-        const closing = /\s/.test(pending) ? pending.split(/\s+/)[0] : pending.replace(TRAILING_OPEN_PUNCT, "");
-        if (closing) afterWord.text += closing;
-      }
-      spaceCarry = spaceCarry || /\s/.test(pending);
+      // An unknown element (or a word without timing) is dropped with the punctuation that opens it.
+      if (afterWord && pending) afterWord.text += splitPunctuation(pending).closing;
       pending = "";
       afterWord = undefined;
       seenElement = true;
     }
-    if (afterWord && pending) {
-      const tail = pending.replace(/\s+/g, "");
-      if (tail) afterWord.text += tail;
-    }
+    if (afterWord && pending) afterWord.text += pending.replace(/\s+/g, "");
   }
   return words;
 }
