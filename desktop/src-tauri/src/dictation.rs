@@ -444,10 +444,6 @@ pub(crate) mod ahead {
                 Ok::<_, String>(part("First sentence. Complete second sentence.", false))
             })
             .unwrap();
-            eprintln!(
-                "retried={retried}, gaps={:?}, text={:?}",
-                result.gaps, result.segments
-            );
             assert!(
                 retried,
                 "failed audio must trigger the existing whole-recording fallback"
