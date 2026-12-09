@@ -533,14 +533,16 @@ fn is_none_line(item: &str) -> bool {
     )
 }
 
-// Similar wording is not enough to identify a commitment: a different owner,
-// deliverable, or deadline must survive. Missing metadata is ambiguous, not a
-// wildcard. Prefer retaining a possible repetition over silently losing work.
+// Two action items are the same commitment when their tasks match the way
+// any other item does (same_item's fuzzy word match) and they have the same
+// owner and deadline. A different owner or deadline keeps both; a missing one
+// counts as different from a given one, so a possible repeat is kept rather
+// than a commitment lost.
 fn same_action(a: &ActionItem, b: &ActionItem) -> bool {
     let normalise = |s: &str| one_line(s).to_lowercase();
     a.owner.as_deref().map(&normalise) == b.owner.as_deref().map(&normalise)
-        && normalise(&a.task) == normalise(&b.task)
         && a.due.as_deref().map(&normalise) == b.due.as_deref().map(&normalise)
+        && same_item(&a.task, &b.task)
 }
 
 fn same_item(a: &str, b: &str) -> bool {
@@ -988,10 +990,6 @@ mod tests {
                 "**Theo**: Send the weekly backend status report to QA (due Friday)",
             ),
             (
-                "**Maya**: Send the weekly frontend status report to QA (due Monday)",
-                "**Maya**: Send the weekly backend status report to QA (due Monday)",
-            ),
-            (
                 "**Maya**: Send the report (due Monday)",
                 "**Maya**: Send the report (due Friday)",
             ),
@@ -1041,6 +1039,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reworded_actions_with_the_same_owner_and_deadline_merge() {
+        let first = "**Maya**: Send the weekly frontend status report to QA (due Monday)";
+        let second = "**Maya**: Send the weekly backend status report to QA (due Monday)";
+        let lines = vec![
+            (
+                "you",
+                "We keep talking about the roadmap and the plan for the quarter."
+            );
+            60
+        ];
+        let mut parts = 0;
+        let g = generate(
+            &meeting(&lines),
+            &Context::default(),
+            2_000,
+            9,
+            |p: &Prompt| {
+                Ok::<_, ()>(match p.stage {
+                    Stage::Condense { part, .. } => {
+                        parts += 1;
+                        let item = if part == 1 { first } else { second };
+                        format!("Notes:\n- Roadmap\nAction items:\n- {item}")
+                    }
+                    Stage::Notes => {
+                        "## Summary\nRoadmap.\n## Action items\n- None recorded.".into()
+                    }
+                })
+            },
+        )
+        .unwrap();
+        assert!(parts >= 2);
+        assert_eq!(g.action_items, vec![parse_action(first)], "{}", g.markdown);
+        assert_eq!(
+            ensure_items(
+                &format!("## Action items\n- [ ] {first}\n"),
+                Section::Actions,
+                &[second.into()]
+            ),
+            format!("## Action items\n- [ ] {first}\n")
+        );
     }
 
     #[test]
