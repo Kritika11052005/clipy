@@ -57,7 +57,6 @@ const AVFOUNDATION_FFMPEG_9_1 = `[AVFoundation indev @ 0x145e13c90] AVFoundation
 [in#0 @ 0x145e13680] Error opening input: Input/output error
 `;
 
-
 const DSHOW_NEW = `[dshow @ 0000020b8f6f5a40] "Integrated Camera" (video)
 [dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_04f2"
 [dshow @ 0000020b8f6f5a40] "Microphone Array (Realtek(R) Audio)" (audio)
@@ -175,7 +174,6 @@ WM_CLASS(STRING) = "gedit", "Gedit"`;
   });
 });
 
-
 describe("macOS parsers", () => {
   it("lists avfoundation video and audio devices", () => {
     const devices = parseAvfoundationDevices(AVFOUNDATION);
@@ -222,8 +220,6 @@ describe("macOS parsers", () => {
   });
 });
 
-
-
 describe("pickAvfoundationMicrophone", () => {
   const audio = [
     { index: 0, name: "iPhone 15 Microphone" },
@@ -243,14 +239,13 @@ describe("pickAvfoundationMicrophone", () => {
     expect(pickAvfoundationMicrophone("macbook pro microphone", audio)).toBe("1");
     expect(pickAvfoundationMicrophone("iPhone", audio)).toBe("0");
   });
-  
+
   it("selects the exact AirPods microphone instead of AirPods Pro", () => {
     const audio = parseAvfoundationDevices(AVFOUNDATION_FFMPEG_9_1).audio;
 
     expect(pickAvfoundationMicrophone("Jane’s AirPods", audio)).toBe("1");
     expect(pickAvfoundationMicrophone("Jane’s AirPods Pro", audio)).toBe("0");
   });
-
 
   it("falls back to part of a name for a number that is not a listed index", () => {
     expect(pickAvfoundationMicrophone("15", audio)).toBe("0");
@@ -500,7 +495,7 @@ describe("listMicrophones", () => {
     const mics = await listMicrophones("darwin", { env, run: fakeRunner({ ffmpeg: { status: 1, stderr: AVFOUNDATION } }) });
     expect(mics).toEqual(["MacBook Pro Microphone", "ZoomAudioDevice"]);
   });
-  
+
   it("lists clean microphone names with FFmpeg 9.1", async () => {
     const mics = await listMicrophones("darwin", {
       env,
@@ -519,7 +514,6 @@ describe("listMicrophones", () => {
       "Yeti Stereo Microphone",
     ]);
   });
-
 
   it("lists Windows microphones from dshow, new and legacy formats", async () => {
     expect(await listMicrophones("win32", { env, run: fakeRunner({ ffmpeg: { status: 1, stderr: DSHOW_NEW } }) })).toEqual([
