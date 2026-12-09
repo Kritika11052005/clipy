@@ -57,20 +57,24 @@
 - [Give your AI agent eyes in 30 seconds](#give-your-ai-agent-eyes-in-30-seconds)
 - [How it works](#how-it-works)
 - [What Clipy is](#what-clipy-is)
+- [Watch: Clipy open source in 90 seconds](#watch-clipy-open-source-in-90-seconds)
 - [Why Clipy](#why-clipy)
+- [Screenshots](#screenshots)
 - [Get Clipy](#get-clipy)
 - [Record with the Clipy app](#record-with-the-clipy-app)
 - [Try Clipy and help shape it](#try-clipy-and-help-shape-it)
 - [Self-hosting](#self-hosting)
+  - [Troubleshooting](#troubleshooting)
   - [Deployment options](#deployment-options)
   - [Build the desktop app](#build-the-desktop-app)
 - [Drive it from an agent](#drive-it-from-an-agent)
 - [Try the moment planner](#try-the-moment-planner)
 - [What is in this repository](#what-is-in-this-repository)
 - [Where your data goes](#where-your-data-goes)
+- [FAQ](#faq)
 - [Contribute](#contribute)
 - [License](#license)
-  
+
 ## Give your AI agent eyes in 30 seconds
 
 In Claude Code:
