@@ -212,6 +212,10 @@ export default function Webcam() {
       setError(null);
       reconcileBubbleState(nextDeviceId);
     }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
       unlistenStart = fn;
       reconcileBubbleState(null);
     });
@@ -221,6 +225,10 @@ export default function Webcam() {
       setWebFallbackEnabled(false);
       setActive(false);
     }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
       unlistenStop = fn;
     });
     onNativeWebcamStart(() => {
@@ -229,6 +237,10 @@ export default function Webcam() {
       setActive(true);
       setError(null);
     }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
       unlistenNativeStart = fn;
     });
     onNativeWebcamStop(() => {
@@ -237,6 +249,10 @@ export default function Webcam() {
       setWebFallbackEnabled(false);
       setActive(false);
     }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
       unlistenNativeStop = fn;
     });
     onNativeWebcamFrame((frame) => {
