@@ -200,6 +200,25 @@ export function trimToSpeech(silences: SilenceSpan[], startSec: number, endSec: 
   return { startSec: a, endSec: b };
 }
 
+/**
+ * Shrink [startSec, endSec) past edge silences, falling back to `noSpeech` (or
+ * the full span when `noSpeech` is absent) when ordinary `silences` cover all
+ * of it, and returning null if strict `noSpeech` covers the entire span.
+ */
+export function speechSpan(
+  silences: SilenceSpan[],
+  startSec: number,
+  endSec: number,
+  noSpeech?: SilenceSpan[],
+): { startSec: number; endSec: number } | null {
+  const end = Math.max(startSec, endSec);
+  const span = trimToSpeech(silences, startSec, end);
+  if (span.endSec > span.startSec) return span;
+  if (!noSpeech) return { startSec, endSec: end };
+  const strict = trimToSpeech(noSpeech, startSec, end);
+  return strict.endSec > strict.startSec ? strict : null;
+}
+
 /** Segments of one piece, in seconds relative to that piece's audio. */
 export interface RelativeSegment {
   start: number;

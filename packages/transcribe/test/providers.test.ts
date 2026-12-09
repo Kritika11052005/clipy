@@ -278,6 +278,69 @@ describe("openai-compatible", () => {
       expect(empty.segments).toEqual([]);
       expect(asked).toBe(0);
     });
+
+    it("does not check noSpeech when ordinary silences leave speech inside the piece", async () => {
+      let askedNoSpeech = 0;
+      const base = await audioInput(3, [{ startSec: 0, endSec: 0.8 }]);
+      const input = { ...base, noSpeech: async () => (askedNoSpeech++, []) };
+      server = await fakeServer((_req, res) => json(res, { text: "normal speech" }));
+      const r = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" });
+      expect(r.segments).toEqual([{ startMs: 800, endMs: 3000, text: "normal speech" }]);
+      expect(askedNoSpeech).toBe(0);
+    });
+
+    it("preserves quiet speech retained by strict noSpeech when ordinary silences cover a single piece", async () => {
+      const base = await audioInput(8, [{ startSec: 0, endSec: 8 }]);
+      const input = { ...base, noSpeech: async () => [], quiet: async () => true };
+      server = await fakeServer((_req, res) => json(res, { text: "quiet single" }));
+      const r = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" });
+      expect(r.gaps).toEqual([]);
+      expect(r.segments).toEqual([{ startMs: 0, endMs: 8000, text: "quiet single" }]);
+    });
+
+    it("keeps a non-final chunk whose plain text would collapse to its exclusive keepEndSec boundary", async () => {
+      let piece = 0;
+      const replies = ["quiet first piece", "louder second piece"];
+      server = await fakeServer((_req, res) => json(res, { text: replies[piece++] ?? "" }));
+      const base = await audioInput(16, [{ startSec: 0, endSec: 12 }]);
+      const input = { ...base, noSpeech: async () => [], quiet: async () => true };
+      const r = await transcribeOpenAICompatible(
+        input,
+        { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" },
+        { maxUploadBytes: 44 + 10 * 32_000 },
+      );
+      expect(r.gaps).toEqual([]);
+      expect(r.segments).toEqual([
+        { startMs: 0, endMs: 6000, text: "quiet first piece" },
+        { startMs: 12000, endMs: 16000, text: "louder second piece" },
+      ]);
+    });
+
+    it("suppresses hallucinated text on genuinely silent audio covered by strict noSpeech", async () => {
+      const baseSingle = await audioInput(3, [{ startSec: 0, endSec: 3 }]);
+      const singleInput = { ...baseSingle, noSpeech: async () => [{ startSec: 0, endSec: 3 }], quiet: async () => false };
+      server = await fakeServer((_req, res) => json(res, { text: "Thank you." }));
+      const single = await transcribeOpenAICompatible(singleInput, { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" });
+      expect(server.requests).toHaveLength(1);
+      expect(single.gaps).toEqual([]);
+      expect(single.segments).toEqual([]);
+      await server.close();
+
+      const baseMulti = await audioInput(16, [{ startSec: 0, endSec: 16 }]);
+      const multiInput = { ...baseMulti, noSpeech: async () => [{ startSec: 0, endSec: 16 }], quiet: async () => false };
+      server = await fakeServer((_req, res) => json(res, { text: "Thank you." }));
+      const multi = await transcribeOpenAICompatible(
+        multiInput,
+        { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" },
+        { maxUploadBytes: 44 + 10 * 32_000 },
+      );
+      expect(server.requests).toHaveLength(0);
+      expect(multi.segments).toEqual([]);
+      expect(multi.gaps).toEqual([
+        { startMs: 0, endMs: 8000, reason: "no speech detected" },
+        { startMs: 8000, endMs: 16000, reason: "no speech detected" },
+      ]);
+    });
   });
 });
 
