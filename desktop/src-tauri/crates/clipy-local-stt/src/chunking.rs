@@ -329,7 +329,7 @@ const MAX_TOKEN_DRIFT_SEC: f64 = 0.5;
 type TimedToken = (String, f64);
 
 /// Reconcile adjacent token streams in their actual shared audio. Adapted from
-/// Diyaisagrawal's TypeScript approach in clipy-recorder/clipy#1042: align a
+/// the TypeScript approach in clipy-recorder/clipy#1042: align a
 /// bounded sequence, then switch streams after the match nearest the core cut.
 /// Without a reliable match, retain each core as before. Never bridge a missing
 /// piece (failed, skipped or using segment timestamps instead).
