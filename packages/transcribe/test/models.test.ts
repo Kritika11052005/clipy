@@ -186,18 +186,21 @@ describe("downloadVerified", () => {
 });
 
 describe("invalid local model names", () => {
-  const invalidNames = ["constructor", "toString", "__proto__"] as const;
+  // Inherited from Object.prototype, so a plain `in` check would accept them.
+  const invalidNames = ["constructor", "toString", "hasOwnProperty", "__proto__"] as const;
 
   it.each(invalidNames)("rejects %s in modelStatus", (name) => {
-    expect(() => modelStatus(name as never)).toThrow(
-      `Unknown local model "${name}"`,
-    );
+    expect(() => modelStatus(name as never, tempDir())).toThrow(`Unknown local model "${name}"`);
   });
 
   it.each(invalidNames)("rejects %s in downloadModel", async (name) => {
-    await expect(downloadModel(name as never)).rejects.toThrow(
-      `Unknown local model "${name}"`,
-    );
+    await expect(downloadModel(name as never, { modelDir: tempDir() })).rejects.toThrow(`Unknown local model "${name}"`);
+  });
+
+  it("still accepts the models it defines", () => {
+    for (const name of Object.keys(LOCAL_MODELS)) {
+      expect(modelStatus(name as keyof typeof LOCAL_MODELS, tempDir()).installed).toBe(false);
+    }
   });
 });
 
