@@ -209,8 +209,9 @@ its CLI pin. A wording-only README fix does not need a version bump.
 
 - Keep each pull request to one change. Say what it does and how you tested
   it. Screenshots or a short recording help for anything visible.
-- CI runs the package tests on Linux, and builds and tests the desktop app
-  on macOS, Windows and Linux. Run the relevant ones locally first.
+- CI runs the package tests on Linux, macOS and Windows (and on Node 20.19
+  as well as 24 on Linux), and builds and tests the desktop app on macOS,
+  Windows and Linux. Run the relevant ones locally first.
 - Keep the privacy promise: with no model provider and on-device
   transcription, nothing leaves the machine. A change that sends data
   anywhere new needs a line in the "Where your data goes" table of the
