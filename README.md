@@ -306,6 +306,22 @@ clipy local status
 clipy record --local --mic
 ```
 
+On Windows, set the same variables in PowerShell:
+
+```powershell
+$env:CLIPY_MODEL_PROVIDER = "ollama"        # or: lmstudio, custom
+$env:CLIPY_MODEL = "your-model-name"        # the model you pulled
+clipy record --local --mic
+```
+
+Or in Command Prompt:
+
+```bat
+set CLIPY_MODEL_PROVIDER=ollama
+set CLIPY_MODEL=your-model-name
+clipy record --local --mic
+```
+
 For LM Studio or a custom endpoint, see the [provider settings](packages/config/README.md).
 
 Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
