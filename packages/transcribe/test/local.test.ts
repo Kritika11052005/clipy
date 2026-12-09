@@ -448,4 +448,65 @@ describe.runIf(process.features.typescript)("transcribeLocal timeline", () => {
       { startMs: 2300, endMs: 3000, text: "click save" },
     ]);
   });
+
+  function fakeWhisperDir(): string {
+    const root = tempDir();
+    const dir = join(root, "multilingual");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "encoder.int8.onnx"), "");
+    writeFileSync(join(dir, "decoder.int8.onnx"), "");
+    writeFileSync(join(dir, "tokens.txt"), "");
+    writeFileSync(join(dir, ".installed.json"), JSON.stringify({ version: "whisper-base-int8-1" }));
+    return root;
+  }
+
+  function fakeWhisperEngine(text: string): string {
+    const path = join(tempDir(), "whisper-engine.cjs");
+    const answer = JSON.stringify({ text, tokens: [], timestamps: [] });
+    writeFileSync(
+      path,
+      `exports.OfflineRecognizer = { createAsync: async () => ({ createStream: () => ({ acceptWaveform() {} }), decodeAsync: async () => (${answer}) }) };`,
+    );
+    return path;
+  }
+
+  it("keeps the full piece span for quiet Whisper speech covered by silences without token timestamps", async () => {
+    const engine = fakeWhisperEngine("quiet whisper piece");
+    const baseSingle = await audioInput(8, [{ startSec: 0, endSec: 8 }]);
+    const single = await transcribeLocal(
+      { ...baseSingle, noSpeech: async () => [], quiet: async () => true },
+      "multilingual",
+      fakeWhisperDir(),
+      engine,
+    );
+    expect(single.gaps).toEqual([]);
+    expect(single.segments).toEqual([{ startMs: 0, endMs: 8000, text: "quiet whisper piece" }]);
+
+    const baseMulti = await audioInput(48, [{ startSec: 0, endSec: 36 }]);
+    const multi = await transcribeLocal(
+      { ...baseMulti, noSpeech: async () => [], quiet: async () => true },
+      "multilingual",
+      fakeWhisperDir(),
+      engine,
+    );
+    expect(multi.gaps).toEqual([]);
+    expect(multi.segments).toEqual([
+      { startMs: 0, endMs: 18000, text: "quiet whisper piece" },
+      { startMs: 36000, endMs: 42000, text: "quiet whisper piece" },
+      { startMs: 42000, endMs: 48000, text: "quiet whisper piece" },
+    ]);
+  });
+
+  it("drops Whisper hallucinations when strict noSpeech covers an entire single-piece silent recording", async () => {
+    const engine = fakeWhisperEngine("Thank you.");
+    const base = await audioInput(3, [{ startSec: 0, endSec: 3 }]);
+    const r = await transcribeLocal(
+      { ...base, noSpeech: async () => [{ startSec: 0, endSec: 3 }], quiet: async () => false },
+      "multilingual",
+      fakeWhisperDir(),
+      engine,
+    );
+    expect(r.gaps).toEqual([]);
+    expect(r.segments).toEqual([]);
+  });
 });

@@ -127,6 +127,11 @@ export function ModelDownloadNotice({
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
             {paused ?? t(hasAppleSpeech ? "downloadingBody" : "downloadingBodyWindows", { size: megabytes(model.sizeBytes), device: deviceName })}
+            {/* The model only becomes the engine once it is complete
+                (`chosen_model` in transcription_models.rs), so say what
+                transcribes until then: Apple Speech on the Mac, Clipy's
+                online transcription on Windows and Linux. */}
+            {status.engine === "apple" && <> {t(hasAppleSpeech ? "meanwhile" : "meanwhileOnline")}</>}
           </p>
           <div className="mt-2 flex items-center gap-2.5">
             <div

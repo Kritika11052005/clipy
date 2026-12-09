@@ -251,13 +251,9 @@ mod warm {
                 .spawn(|| loop {
                     std::thread::sleep(SWEEP);
                     let mut slot = slot();
-                    if slot
-                        .as_ref()
-                        .is_some_and(|s| {
-                            s.users == 0
-                                && idle().is_some_and(|idle| s.last_used.elapsed() >= idle)
-                        })
-                    {
+                    if slot.as_ref().is_some_and(|s| {
+                        s.users == 0 && idle().is_some_and(|idle| s.last_used.elapsed() >= idle)
+                    }) {
                         *slot = None;
                     }
                 });

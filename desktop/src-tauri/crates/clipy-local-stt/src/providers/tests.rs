@@ -141,6 +141,42 @@ fn three_pieces(
     (result, server.requests().len())
 }
 
+/// The three pieces of `three_pieces`, each answered with the language
+/// Whisper names in `languages` (`None` leaves the field out).
+fn language_of_three_pieces(languages: [Option<&'static str>; 3]) -> Option<String> {
+    let sent = AtomicUsize::new(0);
+    let server = TestServer::start(move |_| {
+        let mut answer = json!({ "segments": [{ "start": 0.5, "end": 1.5, "text": "piece" }] });
+        if let Some(language) = languages[sent.fetch_add(1, Ordering::SeqCst)] {
+            answer["language"] = json!(language);
+        }
+        Reply::json(200, answer)
+    });
+    let pcm = audio(25.0, &[(9.0, 10.5), (19.0, 20.5)]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let max = 44 + 32_000 * 12;
+    let t = openai::transcribe(&input, &server.base(), KEY, "m", Some(max)).unwrap();
+    assert_eq!(server.requests().len(), 3);
+    t.language
+}
+
+#[test]
+fn the_language_is_the_one_most_pieces_were_heard_in() {
+    // Whisper mishears a short first piece; the other two are English.
+    assert_eq!(
+        language_of_three_pieces([Some("welsh"), Some("english"), Some("english")]).as_deref(),
+        Some("en")
+    );
+    // A tie goes to the language heard first, and a piece with no language
+    // does not count.
+    assert_eq!(
+        language_of_three_pieces([None, Some("english"), Some("welsh")]).as_deref(),
+        Some("en")
+    );
+    assert_eq!(language_of_three_pieces([None, None, None]), None);
+}
+
 #[test]
 fn a_failed_piece_becomes_a_gap_and_the_rest_are_kept() {
     let (result, requests) = three_pieces(|n| if n == 2 { 500 } else { 200 }, &CancelToken::new());
@@ -280,6 +316,7 @@ fn retry_after_reads_seconds_and_http_dates_capped_at_30_s() {
     assert_eq!(secs(Some("Mon, 07 Nov 1994 08:49:37 GMT")), 30.0);
     assert_eq!(secs(Some("Sun, 06 Nov 1994 08:49:00 GMT")), 0.0);
     assert_eq!(secs(Some("Tue, 29 Feb 2028 00:00:00 GMT")), 30.0);
+    assert_eq!(secs(Some("Fri, 31 Dec 9999 23:59:59 GMT")), 30.0);
     // Anything else waits 1 s.
     for h in [
         None,
@@ -288,6 +325,12 @@ fn retry_after_reads_seconds_and_http_dates_capped_at_30_s() {
         Some("1.5"),
         Some("soon"),
         Some("Sun, 06 Nov 1994 08:49:47"),
+        Some("foo, 06 Nov 1994 08:49:47 GMT"),
+        Some("Sat, 29 Feb 2025 00:00:00 GMT"),
+        Some("Sun, 31 Apr 2026 00:00:00 GMT"),
+        Some("Sun, 06 Nov 99999 08:49:47 GMT"),
+        Some("Sun, 06 Nov 300000000000 08:49:47 GMT"),
+        Some("Sun, 06 Nov 999999999999 08:49:47 GMT"),
     ] {
         assert_eq!(secs(h), 1.0, "{h:?}");
     }
@@ -789,6 +832,33 @@ fn assemblyai_fails_once_transient_poll_errors_in_a_row_reach_the_limit() {
 }
 
 #[test]
+fn assemblyai_keeps_the_text_of_a_job_with_no_word_timestamps() {
+    // A completed job can carry its transcript with no usable words: the text
+    // must not be dropped (packages/transcribe keeps it, #934).
+    for words in [json!(null), json!([])] {
+        let label = words.to_string();
+        let server = TestServer::start(move |r| match (r.method.as_str(), r.url.as_str()) {
+            ("POST", "/v2/upload") => Reply::json(200, json!({ "upload_url": "u" })),
+            _ => Reply::json(
+                200,
+                json!({ "id": "j", "status": "completed", "language_code": "en",
+                "text": "  Words without timestamps.  ", "words": words.clone(), "utterances": null }),
+            ),
+        });
+        let t = assemblyai_poll(&server).unwrap();
+        assert_eq!(
+            t.segments,
+            vec![Segment {
+                start_ms: 0,
+                end_ms: 1000,
+                text: "Words without timestamps.".into()
+            }],
+            "words: {label}"
+        );
+    }
+}
+
+#[test]
 fn assemblyai_gives_up_at_the_deadline_while_polling_or_waiting() {
     // A short poll interval leaves a pending poll at the deadline; a long one
     // puts the deadline before the next poll, which is then never sent.
@@ -930,6 +1000,53 @@ fn gemini_sends_inline_audio_and_validates_the_answer() {
     assert_eq!(
         e.to_string(),
         "gemini transcription failed (HTTP 200): the answer did not match the transcript format"
+    );
+}
+
+const GEMINI_ANSWER: &str =
+    r#"{"language":"en","segments":[{"start":0.2,"end":1.5,"text":"Hello world."}]}"#;
+
+fn gemini_with_parts(parts: serde_json::Value) -> Result<Transcript, SttError> {
+    let server = TestServer::start(move |_| {
+        Reply::json(
+            200,
+            json!({ "candidates": [{ "content": { "parts": parts.clone() } }] }),
+        )
+    });
+    let pcm = audio(3.0, &[]);
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    gemini::transcribe(&input, KEY, None, Some(&server.base()), None)
+}
+
+#[test]
+fn gemini_ignores_thought_parts_around_the_answer() {
+    for parts in [
+        json!([{ "text": "Listening carefully before transcribing...", "thought": true }, { "text": GEMINI_ANSWER }]),
+        json!([{ "text": GEMINI_ANSWER }, { "text": "That should do it.", "thought": true }]),
+        json!([{ "text": "Checking the timing.", "thought": true }, { "text": GEMINI_ANSWER, "thought": false }]),
+    ] {
+        let t = gemini_with_parts(parts).unwrap();
+        assert_eq!(t.segments.len(), 1);
+        assert_eq!(t.segments[0].text, "Hello world.");
+        assert_eq!(t.language.as_deref(), Some("en"));
+    }
+}
+
+#[test]
+fn gemini_never_reads_a_thought_part_as_the_transcript() {
+    let decoy = r#"{"segments":[{"start":0,"end":1,"text":"from the reasoning"}]}"#;
+    let t = gemini_with_parts(json!([
+        { "text": decoy, "thought": true },
+        { "text": GEMINI_ANSWER }
+    ]))
+    .unwrap();
+    assert_eq!(t.segments[0].text, "Hello world.");
+
+    let e = gemini_with_parts(json!([{ "text": decoy, "thought": true }])).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "gemini transcription failed (HTTP 200): the answer had no transcript"
     );
 }
 

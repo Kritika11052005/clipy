@@ -10,6 +10,7 @@
  * the speech in that piece. Every other model gets `verbose_json`.
  */
 import { z } from "zod";
+import { trimToSpeech } from "../chunking.js";
 import type { OpenAICompatibleConfig } from "../types.js";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
 import { languageCode, maxSecForBytes, runInPieces, wholePieceSegment, type AudioInput, type EngineOutput } from "./common.js";
@@ -49,7 +50,7 @@ export async function transcribeOpenAICompatible(
   const maxSec = maxSecForBytes(limits.maxUploadBytes ?? OPENAI_MAX_UPLOAD_BYTES);
   const url = joinUrl(config.baseUrl, "audio/transcriptions");
   const textOnly = isTextOnlyModel(config.model);
-  const { segments, language, gaps } = await runInPieces(input, { maxSec, targetSec: Math.min(600, Math.floor(maxSec * 0.8)) }, async (wav, durSec, silences) => {
+  const { segments, language, gaps } = await runInPieces(input, { maxSec, targetSec: Math.min(600, Math.floor(maxSec * 0.8)) }, async (wav, durSec, silences, noSpeech) => {
     const form = new FormData();
     form.append("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "audio.wav");
     form.append("model", config.model);
@@ -72,7 +73,17 @@ export async function transcribeOpenAICompatible(
     // Plain text only, always the case for the GPT-4o models: one segment, trimmed
     // to the speech in the piece for them (other models keep their old behaviour).
     const text = parsed.data.text ?? "";
-    return { language: languageCode(parsed.data.language), segments: wholePieceSegment(text, durSec, textOnly && text.trim() ? await silences() : []) };
+    if (!textOnly || !text.trim()) {
+      return { language: languageCode(parsed.data.language), segments: wholePieceSegment(text, durSec) };
+    }
+    const pieceSilences = await silences();
+    const trimmed = trimToSpeech(pieceSilences, 0, durSec);
+    // Look up strict noSpeech only when ordinary silences cover the whole piece.
+    const strictSilences = trimmed.endSec > trimmed.startSec ? undefined : await noSpeech();
+    return {
+      language: languageCode(parsed.data.language),
+      segments: wholePieceSegment(text, durSec, pieceSilences, strictSilences),
+    };
   });
   return { segments, language: config.language ?? language, engine: `openai-compatible:${config.model}`, gaps };
 }

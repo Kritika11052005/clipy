@@ -1248,6 +1248,11 @@ function TranscriptionStep({ onBack, onNext }: { onBack: () => void; onNext: () 
               <div className="h-full rounded-full bg-flash-500 transition-[width] duration-300" style={{ width: `${Math.max(2, percent)}%` }} />
             </div>
           )}
+          {offerCancel && status?.engine === "apple" && (
+            // The model becomes the engine only once it is complete; until
+            // then recordings and dictation keep Apple's built-in speech.
+            <p className="mt-2 text-[12px] leading-snug text-ink-secondary">{t("onboarding.transcription.meanwhile")}</p>
+          )}
         </div>
       )}
       {model && offerCancel && (

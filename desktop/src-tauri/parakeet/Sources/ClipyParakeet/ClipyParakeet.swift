@@ -340,30 +340,77 @@ private func runBlocking<T>(
     return waiter.take() ?? .failure(Failure(message: "Parakeet stopped without a result."))
 }
 
-/// FluidAudio's download runs one operation per model file (preprocessor,
-/// encoder, decoder, joint), each reporting its own 0...1. This turns that
-/// into one rising fraction, weighted roughly by file size (the encoder is
-/// ~95% of the bytes for v2, v3 and Ultra).
+/// Turns FluidAudio 0.18.5's download progress into one rising fraction.
+///
+/// What FluidAudio reports (`Shared/Download/ProgressReporter.swift`): every
+/// `ModelHub.loadModels` call is one sequence from 0 to 1, the repository's
+/// files downloading over 0...0.5 (by bytes, as they arrive) and Core ML
+/// compiling over 0.5...1, ending with `.compiling(modelName: "")`.
+///
+/// - `AsrModels.download` makes one such call per model file (preprocessor,
+///   encoder, decoder, joint), and the FIRST one downloads the whole
+///   repository (~465 MB): it checks every required file, not just its own.
+///   The other calls find the cache complete and only compile. So the bytes
+///   all arrive inside 0...`downloadCeiling` (0.5) of the first call, and
+///   each later call starts again from 0.5 (`.downloading` with no files).
+/// - `CtcModels.download` (the keyword spotter) scales its two calls into one
+///   sequence itself, so its bytes arrive inside 0...0.25 and the rest is
+///   compiling.
+///
+/// The previous version assumed each file reported its own 0...1 and gave the
+/// first file 1% of the bar, so the whole download read 0% and the bar then
+/// jumped to 77% when the encoder finished compiling. Here the bytes fill
+/// `downloadShare` of the bar and compiling the rest.
 private final class ProgressSmoother: @unchecked Sendable {
+    /// Share of the bar the bytes take; compiling for the Neural Engine is
+    /// the rest (tens of seconds on a first install).
+    private static let downloadShare = 0.85
+
     private let lock = NSLock()
-    private let weights: [Double] = [0.01, 0.93, 0.04, 0.02]
-    private var stage = -1
-    private var last = 0.0
+    /// Where the download phase ends in each reported sequence.
+    private let downloadCeiling: Double
+    /// Separate `loadModels` calls, each ending in `.compiling("")`, or nil
+    /// when the sequence is already one 0...1 (the spotter).
+    private let compileSteps: Int?
+    private var downloaded = 0.0
+    private var compiled = 0.0
+    private var finishedSteps = 0
     private var reported = 0.0
+
+    init(downloadCeiling: Double, compileSteps: Int?) {
+        self.downloadCeiling = downloadCeiling
+        self.compileSteps = compileSteps
+    }
 
     func overall(_ progress: DownloadProgress) -> Double {
         lock.lock(); defer { lock.unlock() }
         let fraction = min(max(progress.fractionCompleted, 0), 1)
-        var restarted = fraction + 0.05 < last
-        if case .listing = progress.phase, last > 0 { restarted = true }
-        if stage < 0 || restarted {
-            stage = min(stage + 1, weights.count - 1)
+        switch progress.phase {
+        case .listing:
+            break
+        case .downloading(_, let totalFiles) where totalFiles > 0:
+            downloaded = max(downloaded, min(fraction / downloadCeiling, 1))
+        case .downloading:
+            // No files to fetch: the cache is complete (a later call, or a
+            // model already on disk).
+            downloaded = 1
+            readCompile(fraction)
+        case .compiling(let name):
+            downloaded = 1
+            if compileSteps != nil, name.isEmpty { finishedSteps += 1 }
+            readCompile(fraction)
         }
-        last = fraction
-        let before = weights.prefix(stage).reduce(0, +)
-        let value = min(before + weights[stage] * fraction, 0.99)
-        reported = max(reported, value)
+        let value = Self.downloadShare * downloaded + (1 - Self.downloadShare) * compiled
+        reported = max(reported, min(value, 0.99))
         return reported
+    }
+
+    private func readCompile(_ fraction: Double) {
+        if let steps = compileSteps {
+            compiled = max(compiled, min(Double(finishedSteps) / Double(max(steps, 1)), 1))
+        } else if fraction > downloadCeiling {
+            compiled = max(compiled, min((fraction - downloadCeiling) / (1 - downloadCeiling), 1))
+        }
     }
 }
 
@@ -570,7 +617,9 @@ public func clipy_pk_download(
     _ = pinRevisions
     guard let version = modelVersion(for: code) else { return copyOut("Unknown Parakeet model.") }
     let callbacks = Callbacks(context: context, progress: progress, cancelled: cancelled)
-    let smoother = ProgressSmoother()
+    // One `loadModels` call per model file (`AsrModels.download`).
+    let smoother = ProgressSmoother(downloadCeiling: 0.5, compileSteps: version.hasFusedEncoder ? 3 : 4)
+    let spotterSmoother = ProgressSmoother(downloadCeiling: 0.25, compileSteps: nil)
     let tdtPresent = AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
     let wantsSpotter = boostsDictionary(code) && !boostFilesPresent()
     // The share of the bar the model's own files take; the rest is the spotter.
@@ -605,7 +654,7 @@ public func clipy_pk_download(
             try await CtcModels.download(
                 variant: boostVariant,
                 progressHandler: { report in
-                    let part = min(max(report.fractionCompleted, 0), 1)
+                    let part = spotterSmoother.overall(report)
                     let fraction = min(tdtShare + (1 - tdtShare) * part, 0.99)
                     waiter.ifOpen { callbacks.progress?(callbacks.context, fraction) }
                 }

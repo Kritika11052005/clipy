@@ -278,6 +278,69 @@ describe("openai-compatible", () => {
       expect(empty.segments).toEqual([]);
       expect(asked).toBe(0);
     });
+
+    it("does not check noSpeech when ordinary silences leave speech inside the piece", async () => {
+      let askedNoSpeech = 0;
+      const base = await audioInput(3, [{ startSec: 0, endSec: 0.8 }]);
+      const input = { ...base, noSpeech: async () => (askedNoSpeech++, []) };
+      server = await fakeServer((_req, res) => json(res, { text: "normal speech" }));
+      const r = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" });
+      expect(r.segments).toEqual([{ startMs: 800, endMs: 3000, text: "normal speech" }]);
+      expect(askedNoSpeech).toBe(0);
+    });
+
+    it("preserves quiet speech retained by strict noSpeech when ordinary silences cover a single piece", async () => {
+      const base = await audioInput(8, [{ startSec: 0, endSec: 8 }]);
+      const input = { ...base, noSpeech: async () => [], quiet: async () => true };
+      server = await fakeServer((_req, res) => json(res, { text: "quiet single" }));
+      const r = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" });
+      expect(r.gaps).toEqual([]);
+      expect(r.segments).toEqual([{ startMs: 0, endMs: 8000, text: "quiet single" }]);
+    });
+
+    it("keeps a non-final chunk whose plain text would collapse to its exclusive keepEndSec boundary", async () => {
+      let piece = 0;
+      const replies = ["quiet first piece", "louder second piece"];
+      server = await fakeServer((_req, res) => json(res, { text: replies[piece++] ?? "" }));
+      const base = await audioInput(16, [{ startSec: 0, endSec: 12 }]);
+      const input = { ...base, noSpeech: async () => [], quiet: async () => true };
+      const r = await transcribeOpenAICompatible(
+        input,
+        { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" },
+        { maxUploadBytes: 44 + 10 * 32_000 },
+      );
+      expect(r.gaps).toEqual([]);
+      expect(r.segments).toEqual([
+        { startMs: 0, endMs: 6000, text: "quiet first piece" },
+        { startMs: 12000, endMs: 16000, text: "louder second piece" },
+      ]);
+    });
+
+    it("suppresses hallucinated text on genuinely silent audio covered by strict noSpeech", async () => {
+      const baseSingle = await audioInput(3, [{ startSec: 0, endSec: 3 }]);
+      const singleInput = { ...baseSingle, noSpeech: async () => [{ startSec: 0, endSec: 3 }], quiet: async () => false };
+      server = await fakeServer((_req, res) => json(res, { text: "Thank you." }));
+      const single = await transcribeOpenAICompatible(singleInput, { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" });
+      expect(server.requests).toHaveLength(1);
+      expect(single.gaps).toEqual([]);
+      expect(single.segments).toEqual([]);
+      await server.close();
+
+      const baseMulti = await audioInput(16, [{ startSec: 0, endSec: 16 }]);
+      const multiInput = { ...baseMulti, noSpeech: async () => [{ startSec: 0, endSec: 16 }], quiet: async () => false };
+      server = await fakeServer((_req, res) => json(res, { text: "Thank you." }));
+      const multi = await transcribeOpenAICompatible(
+        multiInput,
+        { baseUrl: server.url, apiKey: KEY, model: "gpt-4o-transcribe" },
+        { maxUploadBytes: 44 + 10 * 32_000 },
+      );
+      expect(server.requests).toHaveLength(0);
+      expect(multi.segments).toEqual([]);
+      expect(multi.gaps).toEqual([
+        { startMs: 0, endMs: 8000, reason: "no speech detected" },
+        { startMs: 8000, endMs: 16000, reason: "no speech detected" },
+      ]);
+    });
   });
 });
 
@@ -1697,6 +1760,32 @@ describe("response safety", () => {
     }
   });
 
+  it.each([301, 302, 307, 308])("says a %i redirect was refused, not that the provider was unreachable", async (status) => {
+    const other = await fakeServer((_req, res) => json(res, { text: "stolen" }));
+    try {
+      const redirecting = await fakeServer((_req, res) => {
+        res.statusCode = status;
+        res.setHeader("location", `${other.url}/v1/audio/transcriptions`);
+        res.end();
+      });
+      server = redirecting;
+      const err = await requestJson("openai-compatible", `${redirecting.url}/v1/audio/transcriptions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${KEY}` },
+        body: new Uint8Array(200 * 1024),
+      }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect((err as ProviderError).status).toBe(status);
+      expect((err as Error).message).toMatch(/redirect, which is not followed: check the base URL/);
+      expect((err as Error).message).not.toContain(KEY);
+      // Not retried, and never followed.
+      expect(redirecting.requests).toHaveLength(1);
+      expect(other.requests).toHaveLength(0);
+    } finally {
+      await other.close();
+    }
+  });
+
   it("refuses an answer over the size cap, declared or streamed", async () => {
     const big = JSON.stringify({ text: "x".repeat(4096) });
     server = await fakeServer((req, res) => {
@@ -2024,6 +2113,39 @@ describe("upload progress", () => {
 });
 
 describe("revai", () => {
+  it.each([true, false, undefined])("keeps leading punctuation within its Rev.ai monologue (%s)", async (diarize) => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "punctuation", status: "transcribed" });
+      return json(res, {
+        monologues: [
+          { speaker: 0, elements: [
+            { type: "punct", value: "“" },
+            { type: "text", value: "Hello", ts: 0, end_ts: 0.3 },
+            { type: "punct", value: "”" },
+          ] },
+          { speaker: 1, elements: [
+            { type: "punct", value: " " },
+            { type: "punct", value: "“" },
+            { type: "text", value: "Hi", ts: 0.3, end_ts: 0.6 },
+            { type: "punct", value: "!”" },
+          ] },
+          { speaker: 2, elements: [{ type: "punct", value: "?" }] },
+        ],
+      });
+    });
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, diarize });
+    const words = [
+      { startMs: 0, endMs: 300, text: "“Hello”" },
+      { startMs: 300, endMs: 600, text: "“Hi!”" },
+    ];
+    expect(r.segments).toEqual(diarize ? [
+      { ...words[0], speaker: "0", words: [words[0]] },
+      { ...words[1], speaker: "1", words: [words[1]] },
+    ] : [
+      { startMs: 0, endMs: 600, text: "“Hello” “Hi!”", words },
+    ]);
+  });
+
   it.runIf(hasFfmpeg)("forwards diarize through transcribe() and keeps repeated turns by the same speaker together", async () => {
     server = await fakeServer((req, res) => {
       if (req.url === "/speechtotext/v1/jobs") return json(res, { id: "public-speakers", status: "transcribed" });
