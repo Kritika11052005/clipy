@@ -22,9 +22,17 @@ export function isTextOnlyModel(model: string): boolean {
   return isGptTranscribeModel(model) || /(?:^|\/)gpt-4o(?:-mini)?-transcribe(?:-|$)/i.test(model.trim());
 }
 
-function isGptTranscribeModel(model: string): boolean {
-  // A custom model ID or a gateway alias can have its own request contract.
-  return model.trim() === "gpt-transcribe";
+/**
+ * OpenAI's GPT-Transcribe models: `gpt-transcribe`, a dated or named variant
+ * (`gpt-transcribe-...`), also behind a `vendor/` prefix, in any letter case.
+ * Matches `supports_verbose_json` in the desktop's Rust provider
+ * (`clipy-local-stt/src/providers/openai.rs`), so both send these models the
+ * same request.
+ */
+export function isGptTranscribeModel(model: string): boolean {
+  const trimmed = model.trim();
+  const name = trimmed.slice(trimmed.lastIndexOf("/") + 1).toLowerCase();
+  return name === "gpt-transcribe" || name.startsWith("gpt-transcribe-");
 }
 
 /** OpenAI rejects uploads over 25 MB; stay under it with room for the form. */

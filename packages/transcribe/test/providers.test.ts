@@ -10,7 +10,7 @@ import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
 import { GeminiTranscript, transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, request, requestJson, retryAfterMs } from "../src/providers/http.js";
-import { isTextOnlyModel, transcribeOpenAICompatible } from "../src/providers/openai.js";
+import { isGptTranscribeModel, isTextOnlyModel, transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { languageCode, runInPieces } from "../src/providers/common.js";
 import { transcribeRevAI } from "../src/providers/revai.js";
 import { ffmpeg, hasFfmpeg, audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer, type Handler, type Recorded } from "./helpers.js";
@@ -60,8 +60,8 @@ describe("openai-compatible", () => {
   it.each([
     ["whisper-1", undefined],
     ["whisper-1", "en"],
-    ["local/gpt-transcribe-whisper", "en"],
-    ["openai/gpt-transcribe", "en"],
+    ["my-gpt-transcribe", "en"],
+    ["local/gpt-transcriber", "en"],
   ])("posts verbose_json with segment timestamps for %s (language %s) and maps seconds to ms", async (model, language) => {
     server = await fakeServer(async (req, res) => {
       json(res, {
@@ -202,7 +202,29 @@ describe("openai-compatible", () => {
     expect([...stages]).toEqual(["extract", "transcribe"]);
   });
 
-  it.each([undefined, "en"])("transcribes with gpt-transcribe and language hint %s", async (language) => {
+  it.each([
+    ["gpt-transcribe", true],
+    ["gpt-transcribe-2026-01-15", true],
+    ["GPT-Transcribe", true],
+    [" gpt-transcribe ", true],
+    ["openai/gpt-transcribe", true],
+    ["local/gpt-transcribe-whisper", true],
+    ["gpt-transcriber", false],
+    ["my-gpt-transcribe", false],
+    ["gpt-transcribe/whisper-1", false],
+    ["gpt-4o-transcribe", false],
+    ["whisper-1", false],
+  ])("detects %s as a GPT-Transcribe model: %s (same rule as the Rust provider)", (model, expected) => {
+    expect(isGptTranscribeModel(model)).toBe(expected);
+    if (expected) expect(isTextOnlyModel(model)).toBe(true);
+  });
+
+  it.each([
+    ["gpt-transcribe", undefined],
+    ["gpt-transcribe", "en"],
+    ["openai/gpt-transcribe", "en"],
+    ["gpt-transcribe-2026-01-15", "en"],
+  ])("transcribes with %s and language hint %s", async (model, language) => {
     server = await fakeServer(async (req, res) => {
       const form = await formData(req);
       const languages = form.getAll("languages[]");
@@ -221,7 +243,7 @@ describe("openai-compatible", () => {
       { startSec: 0, endSec: 0.8 },
       { startSec: 2.5, endSec: 3 },
     ]);
-    const result = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "gpt-transcribe", language });
+    const result = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model, language });
     expect(result.segments).toEqual([{ startMs: 800, endMs: 2500, text: "hello there" }]);
     expect(result.language).toBe(language);
     expect(result.gaps).toEqual([]);
