@@ -149,6 +149,10 @@ Rust plan beside the TypeScript one, ready to add to `tests/golden/` once the
 port is fixed. It builds the `plan_rules` and `plan_with_model` examples, which
 run the planner on JSON lines from stdin.
 
+CI runs it on every pull request with fixed seeds (the "Moments parity" job in
+`.github/workflows/ci.yml`): 2000 recordings each for seeds 1 and 2 (seed 2
+with `--chaos`) on the rules path, and 1000 each on the model path.
+
 JavaScript behaviour the port reproduces on purpose: `toFixed` rounding ties
 away from zero (Rust's `{:.N}` rounds them to even), `Math.round`, number
 printing in JSON, UTF-16 string slicing for every length limit, and the
