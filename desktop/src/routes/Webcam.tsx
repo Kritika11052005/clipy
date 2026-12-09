@@ -37,6 +37,7 @@ import { DEFAULT_CAMERA_EFFECTS, getCameraEffects, onCameraEffectsChanged, onCam
 import type { CameraCompositor } from "../lib/cameraCompositor";
 import { connectCameraPreview, type CameraPreviewFrame } from "../lib/cameraPreviewSocket";
 import { englishT, useDesktopT, type DesktopT } from "../lib/messages";
+import { createListenerScope } from "../lib/listenerScope";
 
 // The camera bubble is captured into recordings, so its notices follow the
 // app language (desktop.webcam.*).
@@ -127,12 +128,10 @@ export default function Webcam() {
   }, []);
 
   useEffect(() => {
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    const register = (unlisten: () => void) => disposed ? unlisten() : unlisteners.push(unlisten);
-    getCameraEffects().then((value) => { if (!disposed) setEffects(value); }).catch((error) => { if (!disposed) setError(String(error)); });
-    onCameraEffectsChanged((value) => { setEffects(value); setError(null); }).then(register);
-    onCameraEffectsError(setError).then(register);
+    const listeners = createListenerScope();
+    getCameraEffects().then((value) => { if (!listeners.disposed) setEffects(value); }).catch((error) => { if (!listeners.disposed) setError(String(error)); });
+    listeners.add(onCameraEffectsChanged(listeners.guard((value) => { setEffects(value); setError(null); })));
+    listeners.add(onCameraEffectsError(listeners.guard(setError)));
     // The look is an app setting; a change lands on the next drawn frame.
     // On macOS the native processor applies it to the frames it sends here
     // (and to camera-only recordings), so the canvas must not apply it a
@@ -140,7 +139,7 @@ export default function Webcam() {
     if (!isMacOS) {
       getAppSettings()
         .then((settings) => {
-          if (disposed) return;
+          if (listeners.disposed) return;
           lookRef.current = {
             touchUpEnabled: settings.touchUpEnabled,
             touchUpStrength: settings.touchUpStrength,
@@ -148,20 +147,16 @@ export default function Webcam() {
           };
         })
         .catch(() => {});
-      onCameraLookChanged((look) => { lookRef.current = look; }).then(register);
+      listeners.add(onCameraLookChanged(listeners.guard((look) => { lookRef.current = look; })));
     }
-    return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
+    return () => listeners.dispose();
   }, []);
 
   useEffect(() => {
-    let unlistenStart: (() => void) | undefined;
-    let unlistenStop: (() => void) | undefined;
-    let unlistenNativeStart: (() => void) | undefined;
-    let unlistenNativeStop: (() => void) | undefined;
-    let unlistenNativeFrame: (() => void) | undefined;
-    let unlistenLayout: (() => void) | undefined;
-    let unlistenRecording: (() => void) | undefined;
-    let disposed = false;
+    // Seven listeners below. Each one is removed on cleanup, including one
+    // whose listen() resolves after cleanup, and none runs its handler once
+    // the window has unmounted.
+    const listeners = createListenerScope();
 
     // Fails CLOSED. `webFallbackEnabled` is what makes this window open the
     // camera itself via WKWebView getUserMedia — the same physical device Rust
@@ -191,7 +186,7 @@ export default function Webcam() {
       setWebFallbackEnabled(!isMacOS && !isLinux);
       getWebcamBubbleState()
         .then((state) => {
-          if (disposed || !state.active) return;
+          if (listeners.disposed || !state.active) return;
           setDeviceId(state.deviceId);
           setNativeMode(state.native);
           setLayout(state.layout);
@@ -200,79 +195,51 @@ export default function Webcam() {
           setActive(true);
         })
         .catch(() => {
-          if (disposed) return;
+          if (listeners.disposed) return;
           setDeviceId(fallbackDeviceId);
           setNativeMode(false);
           setActive(true);
         });
     };
 
-    onWebcamStart((nextDeviceId) => {
+    listeners.add(onWebcamStart(listeners.guard((nextDeviceId) => {
       setDeviceId(nextDeviceId);
       setError(null);
       reconcileBubbleState(nextDeviceId);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      unlistenStart = fn;
-      reconcileBubbleState(null);
+    }))).then((kept) => {
+      if (kept) reconcileBubbleState(null);
     });
-    onWebcamStop(() => {
+    listeners.add(onWebcamStop(listeners.guard(() => {
       nativeFrameGenerationRef.current += 1;
       setNativeMode(false);
       setWebFallbackEnabled(false);
       setActive(false);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      unlistenStop = fn;
-    });
-    onNativeWebcamStart(() => {
+    })));
+    listeners.add(onNativeWebcamStart(listeners.guard(() => {
       setNativeMode(true);
       setWebFallbackEnabled(false);
       setActive(true);
       setError(null);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      unlistenNativeStart = fn;
-    });
-    onNativeWebcamStop(() => {
+    })));
+    listeners.add(onNativeWebcamStop(listeners.guard(() => {
       nativeFrameGenerationRef.current += 1;
       setNativeMode(false);
       setWebFallbackEnabled(false);
       setActive(false);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      unlistenNativeStop = fn;
-    });
-    onNativeWebcamFrame((frame) => {
-      if (disposed) return;
+    })));
+    listeners.add(onNativeWebcamFrame(listeners.guard((frame) => {
       setNativeMode(true);
       setWebFallbackEnabled(false);
       setActive(true);
       setError(null);
       drawNativeFrame(frame);
-    }).then((fn) => {
-      unlistenNativeFrame = fn;
-    });
-    onWebcamLayoutChanged((appearance) => {
+    })));
+    listeners.add(onWebcamLayoutChanged(listeners.guard((appearance) => {
       setLayout(appearance.layout);
       setShape(appearance.shape);
       mirroredRef.current = appearance.mirrored;
-    }).then((fn) => {
-      unlistenLayout = fn;
-    });
-    onRecordingStateChanged((state) => {
+    })));
+    listeners.add(onRecordingStateChanged(listeners.guard((state) => {
       recordingStateRef.current = state;
       if (
         (state.phase === "recording" || state.phase === "paused") &&
@@ -295,19 +262,8 @@ export default function Webcam() {
       } else {
         stopCameraSidecar();
       }
-    }).then((fn) => {
-      unlistenRecording = fn;
-    });
-    return () => {
-      disposed = true;
-      unlistenStart?.();
-      unlistenStop?.();
-      unlistenNativeStart?.();
-      unlistenNativeStop?.();
-      unlistenNativeFrame?.();
-      unlistenLayout?.();
-      unlistenRecording?.();
-    };
+    })));
+    return () => listeners.dispose();
   }, []);
 
   // macOS: read raw frames from the preview socket while the native camera
