@@ -1,6 +1,6 @@
 import type { ClipEntryDto } from "./bridge";
 import { englishT, type DesktopT } from "./messages";
-import { countGraphemes } from "./graphemeCount.ts";
+import { countGraphemes } from "./graphemeCount";
 
 /**
  * What a clipboard history item looks like it is, for its icon and colour in
