@@ -35,6 +35,13 @@
 //! Windows it never does: `GetAsyncKeyState` does not see a key a low-level
 //! hook dropped).
 //!
+//! The same filter can take Space instead of Esc ([`SwallowKey::Space`],
+//! [`EscSwallow::start_key`]): Talk holds one while a talk key is down on
+//! its own, so talk key + Space starts or ends a hands-free take without the
+//! app in front typing a space or running its own shortcut. Mac and Windows
+//! only: on X11 a grab of Space would take the whole keyboard until Space is
+//! let go (see `talk.rs`, `keep_space_filter`).
+//!
 //! No stuck keys: a keyUp is swallowed only when its keyDown was, and a press
 //! that was already down when the filter started is let through whole. When
 //! the filter is removed while a swallowed Esc is still held, it stays until
@@ -126,8 +133,49 @@ impl Gate {
     }
 }
 
+/// The key a filter takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwallowKey {
+    /// Esc, while a take or the window picker listens for it.
+    Escape,
+    /// Space, while a talk key is held on its own: talk key + Space starts
+    /// or ends a hands-free take (`talk.rs`), and the app in front must not
+    /// type a space or run its own Ctrl+Space, Option+Space shortcut.
+    Space,
+}
+
+impl SwallowKey {
+    /// macOS virtual keycode.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn mac_keycode(self) -> i64 {
+        match self {
+            Self::Escape => 0x35,
+            Self::Space => 0x31,
+        }
+    }
+
+    /// Windows virtual-key code.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    fn vk(self) -> u16 {
+        match self {
+            Self::Escape => 0x1B,
+            Self::Space => 0x20,
+        }
+    }
+
+    /// X11 keysym.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn keysym(self) -> u32 {
+        match self {
+            Self::Escape => 0xff1b,
+            Self::Space => 0x0020,
+        }
+    }
+}
+
 /// Shared by the owner and the filter's thread.
 struct Shared {
+    key: SwallowKey,
     gate: parking_lot::Mutex<Gate>,
     /// The filter is installed and swallowing.
     installed: AtomicBool,
@@ -167,17 +215,23 @@ impl EscSwallow {
     /// on its own thread, and a filter that cannot be set up is logged and
     /// leaves Esc as it was. `what` names the owner in the log.
     pub(crate) fn start(what: &'static str) -> Self {
+        Self::start_key(what, SwallowKey::Escape)
+    }
+
+    /// Starts taking `key` instead of Esc. Same rules as [`Self::start`].
+    pub(crate) fn start_key(what: &'static str, key: SwallowKey) -> Self {
         let shared = Arc::new(Shared {
+            key,
             gate: parking_lot::Mutex::new(Gate::new(false)),
             installed: AtomicBool::new(false),
             what,
         });
         let thread_shared = shared.clone();
         if let Err(err) = std::thread::Builder::new()
-            .name("clipy-esc".to_string())
+            .name("clipy-key-filter".to_string())
             .spawn(move || backend::run(thread_shared))
         {
-            tracing::warn!(what, "esc filter thread did not start: {err}");
+            tracing::warn!(what, ?key, "key filter thread did not start: {err}");
         }
         Self { shared }
     }
@@ -185,6 +239,12 @@ impl EscSwallow {
     /// Esc pressed since the last call, or held now, as the filter saw it.
     /// Callers combine this with their own polled key state.
     pub(crate) fn escape(&self) -> bool {
+        self.pressed()
+    }
+
+    /// The filter's key pressed since the last call, or held now, as the
+    /// filter saw it (a key it swallowed may not show in the polled state).
+    pub(crate) fn pressed(&self) -> bool {
         self.shared.gate.lock().escape()
     }
 
@@ -211,7 +271,6 @@ mod backend {
     use std::ffi::c_void;
     use std::sync::atomic::AtomicPtr;
 
-    const KVK_ESCAPE: i64 = 0x35;
     const K_CG_SESSION_EVENT_TAP: u32 = 1;
     const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
     /// kCGEventTapOptionDefault: an active filter, not listen-only.
@@ -293,7 +352,8 @@ mod backend {
             }
             K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP => {
                 if event.is_null()
-                    || unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } != KVK_ESCAPE
+                    || unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) }
+                        != context.shared.key.mac_keycode()
                 {
                     return event;
                 }
@@ -313,12 +373,12 @@ mod backend {
         // An active keyboard tap needs Accessibility. Without it, creating
         // one could put up a permission prompt in the middle of a take.
         if !unsafe { AXIsProcessTrusted() } {
-            tracing::info!(what, "esc filter skipped: no Accessibility access, Esc is polled only");
+            tracing::info!(what, "key filter skipped: no Accessibility access, the key is polled only");
             return;
         }
         // Seeded before the tap is on: a press already down is the app's.
         // A press that lands between the two is seen by the tap.
-        let already_down = unsafe { CGEventSourceKeyState(0, KVK_ESCAPE as u16) };
+        let already_down = unsafe { CGEventSourceKeyState(0, shared.key.mac_keycode() as u16) };
         {
             let mut gate = shared.gate.lock();
             if !gate.is_live() {
@@ -345,13 +405,13 @@ mod backend {
                 context_ptr,
             );
             if tap.is_null() {
-                tracing::warn!(what, "esc filter: event tap refused, Esc is polled only");
+                tracing::warn!(what, "key filter: event tap refused, the key is polled only");
                 return;
             }
             let source = CFMachPortCreateRunLoopSource(std::ptr::null_mut(), tap, 0);
             let run_loop = CFRunLoopGetCurrent();
             if source.is_null() || run_loop.is_null() {
-                tracing::warn!(what, "esc filter: no run loop source, Esc is polled only");
+                tracing::warn!(what, "key filter: no run loop source, the key is polled only");
                 CFMachPortInvalidate(tap);
                 if !source.is_null() {
                     CFRelease(source);
@@ -363,7 +423,7 @@ mod backend {
             CFRunLoopAddSource(run_loop, source, kCFRunLoopDefaultMode);
             CGEventTapEnable(tap, true);
             shared.installed.store(true, Ordering::SeqCst);
-            tracing::info!(what, "esc filter on");
+            tracing::info!(what, key = ?shared.key, "key filter on");
 
             let mut finished_at = None;
             while !shared.should_remove(&mut finished_at) {
@@ -379,7 +439,7 @@ mod backend {
             CFRelease(tap);
         }
         drop(context);
-        tracing::info!(what, "esc filter off");
+        tracing::info!(what, key = ?shared.key, "key filter off");
     }
 }
 
@@ -391,7 +451,7 @@ mod backend {
     use std::cell::RefCell;
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, SetTimer, SetWindowsHookExW,
         TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
@@ -409,18 +469,17 @@ mod backend {
         if code == HC_ACTION as i32 && lparam.0 != 0 {
             // SAFETY: for HC_ACTION, lParam points at a KBDLLHOOKSTRUCT.
             let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            if info.vkCode == u32::from(VK_ESCAPE.0) {
-                let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let swallow = CURRENT.with(|current| {
-                    current
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|shared| shared.on_key(down))
-                });
-                if swallow {
-                    // A nonzero result drops the key for every other app.
-                    return LRESULT(1);
-                }
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let swallow = CURRENT.with(|current| {
+                current
+                    .borrow()
+                    .as_ref()
+                    .filter(|shared| info.vkCode == u32::from(shared.key.vk()))
+                    .is_some_and(|shared| shared.on_key(down))
+            });
+            if swallow {
+                // A nonzero result drops the key for every other app.
+                return LRESULT(1);
             }
         }
         unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) }
@@ -429,7 +488,7 @@ mod backend {
     pub(super) fn run(shared: Arc<Shared>) {
         let what = shared.what;
         // SAFETY: reads the asynchronous key state only.
-        let already_down = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) as u16 & 0x8000 != 0 };
+        let already_down = unsafe { GetAsyncKeyState(i32::from(shared.key.vk())) as u16 & 0x8000 != 0 };
         {
             let mut gate = shared.gate.lock();
             if !gate.is_live() {
@@ -444,7 +503,7 @@ mod backend {
             let module = match GetModuleHandleW(None) {
                 Ok(module) => module,
                 Err(err) => {
-                    tracing::warn!(what, "esc filter: no module handle ({err}), Esc is polled only");
+                    tracing::warn!(what, "key filter: no module handle ({err}), the key is polled only");
                     return;
                 }
             };
@@ -456,14 +515,14 @@ mod backend {
             ) {
                 Ok(hook) => hook,
                 Err(err) => {
-                    tracing::warn!(what, "esc filter: keyboard hook refused ({err}), Esc is polled only");
+                    tracing::warn!(what, "key filter: keyboard hook refused ({err}), the key is polled only");
                     return;
                 }
             };
             // A thread timer, so the loop below wakes to see when it is done.
             let timer = SetTimer(HWND::default(), 0, 50, None);
             shared.installed.store(true, Ordering::SeqCst);
-            tracing::info!(what, "esc filter on");
+            tracing::info!(what, key = ?shared.key, "key filter on");
 
             let mut finished_at = None;
             let mut msg = MSG::default();
@@ -480,14 +539,14 @@ mod backend {
 
             shared.installed.store(false, Ordering::SeqCst);
             if let Err(err) = UnhookWindowsHookEx(hook) {
-                tracing::warn!(what, "esc filter: unhook failed: {err}");
+                tracing::warn!(what, "key filter: unhook failed: {err}");
             }
             if timer != 0 {
                 let _ = KillTimer(HWND::default(), timer);
             }
         }
         CURRENT.with(|current| *current.borrow_mut() = None);
-        tracing::info!(what, "esc filter off");
+        tracing::info!(what, key = ?shared.key, "key filter off");
     }
 }
 
@@ -501,12 +560,16 @@ mod backend {
     use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
     use x11rb::protocol::{ErrorKind, Event};
 
-    /// XK_Escape.
-    const ESCAPE_KEYSYM: u32 = 0xff1b;
     const POLL: Duration = Duration::from_millis(20);
 
     /// The keycodes that type Esc on this keyboard.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn escape_keycodes(conn: &impl Connection) -> anyhow::Result<Vec<u8>> {
+        keycodes_for(conn, SwallowKey::Escape.keysym())
+    }
+
+    /// The keycodes that type `keysym` on this keyboard.
+    pub(super) fn keycodes_for(conn: &impl Connection, keysym: u32) -> anyhow::Result<Vec<u8>> {
         let setup = conn.setup();
         let (min, max) = (setup.min_keycode, setup.max_keycode);
         let mapping = conn
@@ -517,7 +580,7 @@ mod backend {
             .keysyms
             .chunks(per)
             .enumerate()
-            .filter(|(_, syms)| syms.contains(&ESCAPE_KEYSYM))
+            .filter(|(_, syms)| syms.contains(&keysym))
             .filter_map(|(i, _)| u8::try_from(usize::from(min) + i).ok())
             .collect())
     }
@@ -529,11 +592,11 @@ mod backend {
         if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
             || std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty())
         {
-            tracing::info!(what, "esc filter skipped: not an X11 session, Esc is polled only");
+            tracing::info!(what, "key filter skipped: not an X11 session, the key is polled only");
             return;
         }
         if let Err(err) = grab(&shared) {
-            tracing::warn!(what, "esc filter: {err:#}, Esc is polled only");
+            tracing::warn!(what, key = ?shared.key, "key filter: {err:#}, the key is polled only");
         }
     }
 
@@ -541,9 +604,9 @@ mod backend {
         let what = shared.what;
         let (conn, screen) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen].root;
-        let keycodes = escape_keycodes(&conn)?;
+        let keycodes = keycodes_for(&conn, shared.key.keysym())?;
         if keycodes.is_empty() {
-            anyhow::bail!("no keycode types Esc");
+            anyhow::bail!("no keycode types {:?}", shared.key);
         }
         // X tracks the press itself: a press already down when the grab is
         // made stays the focused app's, and a grabbed press stays Clipy's
@@ -593,11 +656,11 @@ mod backend {
                     let _ = conn.ungrab_key(*keycode, root, ModMask::ANY);
                 }
                 let _ = conn.flush();
-                anyhow::bail!("Esc grab refused: {err}");
+                anyhow::bail!("{:?} grab refused: {err}", shared.key);
             }
         }
         shared.installed.store(true, Ordering::SeqCst);
-        tracing::info!(what, held_elsewhere, "esc filter on");
+        tracing::info!(what, key = ?shared.key, held_elsewhere, "key filter on");
 
         let mut ungrabbed = false;
         let mut finished_at = None;
@@ -629,7 +692,7 @@ mod backend {
             }
             std::thread::sleep(POLL);
         }
-        tracing::info!(what, "esc filter off");
+        tracing::info!(what, key = ?shared.key, "key filter off");
         Ok(())
     }
 }
@@ -712,6 +775,7 @@ mod tests {
 
     fn shared() -> Arc<Shared> {
         Arc::new(Shared {
+            key: SwallowKey::Escape,
             gate: parking_lot::Mutex::new(Gate::new(false)),
             installed: AtomicBool::new(false),
             what: "test",

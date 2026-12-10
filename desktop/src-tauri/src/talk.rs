@@ -240,9 +240,25 @@ pub(crate) fn compose_paste(kind: TalkKind, words: Option<&str>, arec: &Path) ->
 pub(crate) struct TalkKeys {
     /// The talk key is down.
     pub trigger: bool,
-    /// A key that is not a modifier is down too (Esc not included).
+    /// A key that is not a modifier is down too (Esc not included, nor
+    /// Space where it is the hands-free key, see [`space_hands_free`]).
     pub other_key: bool,
     pub escape: bool,
+    /// Space is down, or was pressed since the last reading. Only read for
+    /// a talk key that takes Space ([`space_hands_free`]); for the others
+    /// Space counts as `other_key`.
+    pub space: bool,
+}
+
+/// Whether talk key + Space starts and ends hands-free, as in Wispr Flow
+/// (Ctrl+Win+Space on Windows, Fn+Space on the Mac). Every talk key takes
+/// it except Ctrl on either side (`Control`): Ctrl+Space is a
+/// common shortcut (code completion in VS Code, switching input languages
+/// on the Mac, the IME on Windows) and must keep working. Right Ctrl is
+/// fine: nobody reaches for Space with their right thumb while their right
+/// pinky holds Right Ctrl for completion.
+pub(crate) fn space_hands_free(key: TalkKey) -> bool {
+    !matches!(key, TalkKey::Off | TalkKey::Control)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +289,12 @@ pub(crate) struct TalkTracker {
     /// Ignore the key until it is let go: it was held while the other kind
     /// of take ran (Control pointing during a show take).
     wait_release: bool,
+    /// Space was down at the last reading, so a press is seen once.
+    space_down: bool,
+    /// Talk key + Space ended a hands-free take: stop when the key is let
+    /// go, not at once, so the paste never lands while the talk key is
+    /// still down (Right Shift held turns Ctrl+V into Ctrl+Shift+V).
+    stop_at_release: bool,
 }
 
 impl TalkTracker {
@@ -298,7 +320,16 @@ impl TalkTracker {
         };
     }
 
+    /// Whether Space is Clipy's right now: the talk key is held on its own,
+    /// so the next Space starts or ends hands-free and the app in front
+    /// should not get it.
+    pub(crate) fn space_wanted(&self) -> bool {
+        self.down_since.is_some() && !self.chorded && !self.wait_release
+    }
+
     pub(crate) fn update(&mut self, keys: TalkKeys, now_ms: u64) -> Option<TalkAction> {
+        let space_pressed = keys.space && !self.space_down;
+        self.space_down = keys.space;
         if self.wait_release {
             if keys.trigger {
                 return None;
@@ -320,7 +351,9 @@ impl TalkTracker {
             // Pressed.
             (true, None) => {
                 self.down_since = Some(now_ms);
-                self.chorded = keys.other_key || keys.escape;
+                // Space already down when the key goes down is typing (a
+                // space, then Shift), not the hands-free chord.
+                self.chorded = keys.other_key || keys.escape || keys.space;
                 // Hands-free stops on a clean tap, decided at release: a
                 // longer press is the user holding Control to point (Flare).
                 if self.active == Some(TalkMode::HandsFree) {
@@ -339,6 +372,26 @@ impl TalkTracker {
             }
             // Held.
             (true, Some(since)) => {
+                // Talk key + Space: hands-free, as in Wispr Flow. It starts
+                // one, keeps a hold going after the key is let go, or ends
+                // a hands-free take. The release of this press does nothing.
+                if space_pressed && !self.chorded && !keys.other_key && !keys.escape {
+                    self.swallow = true;
+                    return match self.active {
+                        None => {
+                            self.active = Some(TalkMode::HandsFree);
+                            Some(TalkAction::Start(TalkMode::HandsFree))
+                        }
+                        Some(TalkMode::Hold) => {
+                            self.active = Some(TalkMode::HandsFree);
+                            None
+                        }
+                        Some(TalkMode::HandsFree) => {
+                            self.stop_at_release = true;
+                            None
+                        }
+                    };
+                }
                 if keys.other_key || keys.escape {
                     self.chorded = true;
                     // A key pressed while holding to talk means the hold was
@@ -365,9 +418,14 @@ impl TalkTracker {
                 let held = now_ms.saturating_sub(since);
                 let chorded = self.chorded;
                 let swallow = self.swallow;
+                let stop = std::mem::take(&mut self.stop_at_release);
                 self.down_since = None;
                 self.chorded = false;
                 self.swallow = false;
+                if stop && self.active == Some(TalkMode::HandsFree) {
+                    self.active = None;
+                    return Some(TalkAction::Stop);
+                }
                 if swallow {
                     return None;
                 }
@@ -1050,6 +1108,7 @@ pub(crate) mod vk {
     pub const CONTROL: u16 = 0x11;
     pub const MENU: u16 = 0x12;
     pub const ESCAPE: u16 = 0x1B;
+    pub const SPACE: u16 = 0x20;
     pub const F1: u16 = 0x70;
     pub const F20: u16 = 0x83;
     pub const LSHIFT: u16 = 0xA0;
@@ -1117,14 +1176,17 @@ pub(crate) fn win_read_keys(key: TalkKey, in_take: bool, down: impl Fn(u16) -> b
     let click = trigger
         && matches!(key, TalkKey::Control | TalkKey::RightControl)
         && vk::MOUSE.iter().any(|code| down(*code));
+    let takes_space = space_hands_free(key);
     let other_key = click
         || vk::KEYS
             .filter(|code| *code != vk::ESCAPE && !own.contains(code))
+            .filter(|code| !(takes_space && *code == vk::SPACE))
             .any(&down);
     TalkKeys {
         trigger,
         other_key,
         escape: down(vk::ESCAPE),
+        space: takes_space && down(vk::SPACE),
     }
 }
 
@@ -1321,6 +1383,7 @@ mod x11_keys {
             0xffeb => LWIN,
             0xffec => RWIN,
             0xff1b => vk::ESCAPE,
+            0x0020 => vk::SPACE,
             // F1 to F20 (XK_F1 is 0xffbe).
             sym @ 0xffbe..=0xffd1 => vk::F1 + (sym - 0xffbe) as u16,
             _ => OTHER,
@@ -1611,6 +1674,7 @@ mod mac {
     const FN_FLAG: u64 = 0x0080_0000;
     const KVK_FUNCTION: u16 = 0x3F;
     const KVK_ESCAPE: u16 = 0x35;
+    const KVK_SPACE: u16 = 0x31;
 
     // kCGEventSourceStateCombinedSessionState = 0.
     fn down(code: u16) -> bool {
@@ -1643,14 +1707,17 @@ mod mac {
         // Option, Control, Fn); which modifiers make a shortcut is the
         // talk key's own rule (`modifier_keys`).
         let own = key.keycode();
+        let takes_space = space_hands_free(key);
         let other_key = chord
             || (0..128u16)
                 .filter(|code| !(54..=63).contains(code) && *code != KVK_ESCAPE && Some(*code) != own)
+                .filter(|code| !(takes_space && *code == KVK_SPACE))
                 .any(down);
         TalkKeys {
             trigger,
             other_key,
             escape: down(KVK_ESCAPE),
+            space: takes_space && down(KVK_SPACE),
         }
     }
 
@@ -1722,6 +1789,7 @@ mod mac {
         let kinds = [TalkKind::Show, TalkKind::Dictate];
         let mut keys = [TalkKey::Off, TalkKey::Off];
         let mut key_read_at: Option<Instant> = None;
+        let mut spaces: [Option<crate::esc_swallow::EscSwallow>; 2] = [None, None];
         loop {
             // The settings change rarely; read them once a second.
             if key_read_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
@@ -1732,6 +1800,7 @@ mod mac {
             let all_off = keys.iter().all(|k| *k == TalkKey::Off);
             if (all_off || CAPTURING.load(Ordering::SeqCst)) && SESSION.lock().is_none() {
                 trackers = [TalkTracker::default(), TalkTracker::default()];
+                spaces = [None, None];
                 std::thread::sleep(POLL_OFF);
                 continue;
             }
@@ -1744,6 +1813,7 @@ mod mac {
                 // ignored until let go (Control points during a show take).
                 if running.is_some_and(|k| k != kind) {
                     trackers[i].hold_off();
+                    spaces[i] = None;
                     continue;
                 }
                 reconcile(&app, &mut trackers[i]);
@@ -1751,7 +1821,14 @@ mod mac {
                 let now_ms = clock.elapsed().as_millis() as u64;
                 let mut read = read_keys(keys[i], in_take);
                 read.escape |= in_take && swallowed_escape();
-                match trackers[i].update(read, now_ms) {
+                // A Space the filter took may not show in the key state.
+                read.space |= space_hands_free(keys[i]) && spaces[i].as_ref().is_some_and(|f| f.pressed());
+                let action = trackers[i].update(read, now_ms);
+                keep_space_filter(
+                    &mut spaces[i],
+                    space_hands_free(keys[i]) && read.trigger && trackers[i].space_wanted(),
+                );
+                match action {
                     Some(TalkAction::Start(mode)) => {
                         if !try_begin(&app, kind) {
                             trackers[i].clear_active();
@@ -1766,6 +1843,22 @@ mod mac {
                     None => {}
                 }
             }
+        }
+    }
+
+    /// Keeps Space Clipy's while this talk key is held on its own
+    /// (`esc_swallow.rs`), so talk key + Space reaches only Clipy; any other
+    /// time the filter is gone and Space is the app's.
+    fn keep_space_filter(filter: &mut Option<crate::esc_swallow::EscSwallow>, wanted: bool) {
+        match (wanted, filter.is_some()) {
+            (true, false) => {
+                *filter = Some(crate::esc_swallow::EscSwallow::start_key(
+                    "talk space",
+                    crate::esc_swallow::SwallowKey::Space,
+                ));
+            }
+            (false, true) => *filter = None,
+            _ => {}
         }
     }
 
@@ -2593,6 +2686,7 @@ mod win {
         let kinds = [TalkKind::Show, TalkKind::Dictate];
         let mut keys = [TalkKey::Off, TalkKey::Off];
         let mut key_read_at: Option<Instant> = None;
+        let mut spaces: [Option<crate::esc_swallow::EscSwallow>; 2] = [None, None];
         loop {
             if key_read_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                 let (show, dictate) = talk_keys(&app);
@@ -2602,6 +2696,7 @@ mod win {
             let all_off = keys.iter().all(|k| *k == TalkKey::Off);
             if (all_off || CAPTURING.load(Ordering::SeqCst)) && !session_active() {
                 trackers = [TalkTracker::default(), TalkTracker::default()];
+                spaces = [None, None];
                 std::thread::sleep(POLL_OFF);
                 continue;
             }
@@ -2613,6 +2708,7 @@ mod win {
                 for tracker in &mut trackers {
                     tracker.hold_off();
                 }
+                spaces = [None, None];
                 continue;
             }
             let running = session_kind();
@@ -2622,15 +2718,22 @@ mod win {
                 // ignored until let go (Ctrl pointing during a show take).
                 if running.is_some_and(|k| k != kind) {
                     trackers[i].hold_off();
+                    spaces[i] = None;
                     continue;
                 }
                 reconcile(&app, &mut trackers[i]);
                 let in_take = session_kind() == Some(kind);
                 let now_ms = clock.elapsed().as_millis() as u64;
                 let mut read = win_read_keys(keys[i], in_take, down);
-                // A swallowed Esc never reaches `GetAsyncKeyState`.
+                // A swallowed Esc or Space never reaches `GetAsyncKeyState`.
                 read.escape |= in_take && swallowed_escape();
-                match trackers[i].update(read, now_ms) {
+                read.space |= space_hands_free(keys[i]) && spaces[i].as_ref().is_some_and(|f| f.pressed());
+                let action = trackers[i].update(read, now_ms);
+                keep_space_filter(
+                    &mut spaces[i],
+                    space_hands_free(keys[i]) && read.trigger && trackers[i].space_wanted(),
+                );
+                match action {
                     Some(TalkAction::Start(mode)) => {
                         if try_begin(&app, kind) {
                             tracing::info!(?mode, ?kind, "talk take starting");
@@ -2644,6 +2747,28 @@ mod win {
                     None => {}
                 }
             }
+        }
+    }
+
+    /// Keeps Space Clipy's while this talk key is held on its own
+    /// (`esc_swallow.rs`), so talk key + Space reaches only Clipy; any other
+    /// time the filter is gone and Space is the app's.
+    ///
+    /// Not on Linux: an X11 key grab, once Space triggers it, takes the
+    /// whole keyboard until Space is let go, so letting go of the talk key
+    /// (or typing) before Space would never reach the app in front and
+    /// could leave its Ctrl stuck. There Space is only read, and it types.
+    fn keep_space_filter(filter: &mut Option<crate::esc_swallow::EscSwallow>, wanted: bool) {
+        let wanted = wanted && !cfg!(target_os = "linux");
+        match (wanted, filter.is_some()) {
+            (true, false) => {
+                *filter = Some(crate::esc_swallow::EscSwallow::start_key(
+                    "talk space",
+                    crate::esc_swallow::SwallowKey::Space,
+                ));
+            }
+            (false, true) => *filter = None,
+            _ => {}
         }
     }
 
@@ -3307,6 +3432,7 @@ mod tests {
             trigger: true,
             other_key: true,
             escape: false,
+            space: false,
         };
         assert_eq!(tracker.update(chord, 50), None);
         assert_eq!(tracker.update(keys(true), 1_000), None);
@@ -3328,6 +3454,7 @@ mod tests {
             trigger: true,
             other_key: false,
             escape: true,
+            space: false,
         };
         assert_eq!(tracker.update(esc, 1_000), Some(TalkAction::Cancel));
         assert_eq!(tracker.update(keys(false), 1_100), None);
@@ -3341,6 +3468,7 @@ mod tests {
             trigger: true,
             other_key: false,
             escape: true,
+            space: false,
         };
         assert_eq!(tracker.update(trigger_with_esc, 0), None);
         assert_eq!(tracker.update(keys(true), HOLD_START_MS + 50), None);
@@ -3365,6 +3493,7 @@ mod tests {
                     trigger: false,
                     other_key: false,
                     escape: true,
+                    space: false,
                 },
                 150
             ),
@@ -3390,6 +3519,7 @@ mod tests {
             trigger: true,
             other_key: false,
             escape: true,
+            space: false,
         };
         assert_eq!(tracker.update(both, 1_000), Some(TalkAction::Cancel));
         assert_eq!(tracker.update(keys(true), 1_000 + HOLD_START_MS + 50), None);
@@ -3474,6 +3604,140 @@ mod tests {
         move |code| codes.contains(&code)
     }
 
+    fn reading(trigger: bool, space: bool) -> TalkKeys {
+        TalkKeys {
+            trigger,
+            space,
+            ..TalkKeys::default()
+        }
+    }
+
+    #[test]
+    fn key_and_space_start_hands_free_and_again_stop_it() {
+        let mut tracker = TalkTracker::default();
+        assert_eq!(tracker.update(reading(true, false), 0), None);
+        assert!(tracker.space_wanted(), "Space is Clipy's while the key is held alone");
+        assert_eq!(
+            tracker.update(reading(true, true), 60),
+            Some(TalkAction::Start(TalkMode::HandsFree))
+        );
+        // Space held across polls counts once.
+        assert_eq!(tracker.update(reading(true, true), 80), None);
+        assert_eq!(tracker.update(reading(true, false), 100), None);
+        // Letting the key go keeps it running.
+        assert_eq!(tracker.update(reading(false, false), 150), None);
+        assert_eq!(tracker.active(), Some(TalkMode::HandsFree));
+        assert!(!tracker.space_wanted(), "Space is the app's again");
+        // Key + Space again ends it, once the key is let go: a paste while
+        // the talk key is down would carry it (Ctrl+Shift+V).
+        assert_eq!(tracker.update(reading(true, false), 5_000), None);
+        assert_eq!(tracker.update(reading(true, true), 5_080), None);
+        assert_eq!(tracker.update(reading(true, false), 5_150), None, "held: not yet");
+        assert_eq!(tracker.update(reading(false, false), 6_500), Some(TalkAction::Stop));
+        assert_eq!(tracker.active(), None);
+        assert_eq!(tracker.update(reading(false, false), 6_600), None);
+    }
+
+    #[test]
+    fn escape_after_key_and_space_still_throws_the_take_away() {
+        let mut tracker = TalkTracker::default();
+        tracker.update(reading(true, false), 0);
+        tracker.update(reading(true, true), 50);
+        tracker.update(reading(false, false), 100);
+        tracker.update(reading(true, false), 3_000);
+        assert_eq!(tracker.update(reading(true, true), 3_050), None);
+        let escape = TalkKeys {
+            trigger: true,
+            escape: true,
+            ..TalkKeys::default()
+        };
+        assert_eq!(tracker.update(escape, 3_100), Some(TalkAction::Cancel));
+        assert_eq!(tracker.update(reading(false, false), 3_200), None, "no stop after the cancel");
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn space_during_a_hold_keeps_it_going_hands_free() {
+        let mut tracker = TalkTracker::default();
+        tracker.update(reading(true, false), 0);
+        assert_eq!(
+            tracker.update(reading(true, false), HOLD_START_MS),
+            Some(TalkAction::Start(TalkMode::Hold))
+        );
+        // Space is not "another key": the hold is not thrown away.
+        assert_eq!(tracker.update(reading(true, true), 1_000), None);
+        assert_eq!(tracker.update(reading(false, false), 1_200), None, "release does not stop it");
+        assert_eq!(tracker.active(), Some(TalkMode::HandsFree));
+        // A clean tap still ends hands-free.
+        tracker.update(reading(true, false), 4_000);
+        assert_eq!(tracker.update(reading(false, false), 4_100), Some(TalkAction::Stop));
+    }
+
+    #[test]
+    fn key_and_space_stop_a_double_tap_hands_free_take() {
+        let mut tracker = TalkTracker::default();
+        tracker.update(reading(true, false), 0);
+        tracker.update(reading(false, false), 100);
+        assert_eq!(
+            tracker.update(reading(true, false), 300),
+            Some(TalkAction::Start(TalkMode::HandsFree))
+        );
+        tracker.update(reading(false, false), 350);
+        tracker.update(reading(true, false), 3_000);
+        assert_eq!(tracker.update(reading(true, true), 3_050), None);
+        assert_eq!(tracker.update(reading(false, false), 3_400), Some(TalkAction::Stop));
+    }
+
+    #[test]
+    fn space_already_down_or_after_another_key_is_typing() {
+        // A space, then the key (Shift after a space): never hands-free.
+        let mut tracker = TalkTracker::default();
+        tracker.update(reading(false, true), 0);
+        assert_eq!(tracker.update(reading(true, true), 20), None);
+        assert!(!tracker.space_wanted());
+        assert_eq!(tracker.update(reading(true, false), 40), None);
+        assert_eq!(tracker.update(reading(true, true), 60), None);
+        assert_eq!(tracker.update(reading(true, true), 2_000), None, "no hold either");
+        // Key + a letter, then Space: a shortcut, not hands-free.
+        let mut tracker = TalkTracker::default();
+        tracker.update(reading(true, false), 0);
+        let letter = TalkKeys {
+            trigger: true,
+            other_key: true,
+            ..TalkKeys::default()
+        };
+        tracker.update(letter, 30);
+        assert!(!tracker.space_wanted());
+        assert_eq!(tracker.update(reading(true, true), 60), None);
+        assert_eq!(tracker.active(), None);
+    }
+
+    #[test]
+    fn ctrl_keeps_ctrl_space_and_the_other_keys_take_space() {
+        assert!(!space_hands_free(TalkKey::Control));
+        assert!(!space_hands_free(TalkKey::Off));
+        for key in [
+            TalkKey::RightControl,
+            TalkKey::RightShift,
+            TalkKey::Option,
+            TalkKey::RightOption,
+            TalkKey::Fn,
+            TalkKey::Function(9),
+        ] {
+            assert!(space_hands_free(key), "{key:?}");
+        }
+        // Ctrl + Space stays a shortcut on Windows.
+        let ctrl_space = win_read_keys(TalkKey::Control, false, held(&[vk::CONTROL, vk::LCONTROL, vk::SPACE]));
+        assert!(ctrl_space.other_key && !ctrl_space.space);
+        // Right Ctrl + Space and Right Shift + Space are hands-free.
+        let right_ctrl_space =
+            win_read_keys(TalkKey::RightControl, false, held(&[vk::CONTROL, vk::RCONTROL, vk::SPACE]));
+        assert!(right_ctrl_space.space && !right_ctrl_space.other_key);
+        let right_shift_space =
+            win_read_keys(TalkKey::RightShift, false, held(&[vk::SHIFT, vk::RSHIFT, vk::SPACE]));
+        assert!(right_shift_space.space && !right_shift_space.other_key);
+    }
+
     #[test]
     fn windows_right_ctrl_alone_is_the_trigger() {
         let reading = win_read_keys(TalkKey::RightControl, false, held(&[vk::CONTROL, vk::RCONTROL]));
@@ -3482,7 +3746,8 @@ mod tests {
             TalkKeys {
                 trigger: true,
                 other_key: false,
-                escape: false
+                escape: false,
+                space: false,
             }
         );
         // Left Ctrl is not Right Ctrl.
